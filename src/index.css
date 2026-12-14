@@ -1,0 +1,160 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  @apply bg-navy-900 text-gray-100 font-sans antialiased;
+  overscroll-behavior-y: none;
+}
+
+@layer components {
+  .card {
+    @apply bg-navy-800 border border-navy-600/60 rounded-2xl shadow-card;
+  }
+  .input {
+    @apply w-full bg-navy-900/80 border border-navy-600 rounded-xl px-3.5 py-2.5 text-sm text-gray-100 placeholder:text-gray-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/40 transition-colors;
+  }
+  .label {
+    @apply block text-xs font-semibold text-gray-400 mb-1.5;
+  }
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 bg-cyan-500 hover:bg-cyan-400 active:bg-cyan-600 text-navy-950 font-bold text-sm rounded-xl px-4 py-2.5 transition-colors disabled:opacity-50 disabled:pointer-events-none;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 bg-navy-700/60 hover:bg-navy-600 text-gray-200 font-semibold text-sm rounded-xl px-4 py-2.5 transition-colors disabled:opacity-50;
+  }
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 bg-red-500/15 hover:bg-red-500/25 text-red-400 font-semibold text-sm rounded-xl px-4 py-2.5 border border-red-500/30 transition-colors;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-thumb {
+  background: theme('colors.navy.600');
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+input[type='date'], input[type='time'] {
+  color-scheme: dark;
+}
+
+.modal-sheet {
+  max-height: 90vh;
+  max-height: 90dvh;
+}
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-fade-up {
+  animation: fadeUp 0.25s ease-out both;
+}
+
+@keyframes scaleIn {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+.animate-scale-in {
+  animation: scaleIn 0.18s ease-out both;
+}
+
+/*
+ * French UI mode: keep fixed RTL container layout identical to Arabic,
+ * ensure crisp Latin font metrics + equivalent visual font size across UI,
+ * and render French sentences/punctuation/numbers cleanly without layout flipping.
+ */
+html[lang="fr"] body {
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Cairo', sans-serif;
+  text-align: right;
+}
+
+html[lang="fr"] .text-start {
+  text-align: right;
+}
+
+html[lang="fr"]
+  :is(p, h1, h2, h3, h4, label, span, a, li, td, th, option, input, textarea, select, button):not(
+    [dir='ltr']
+  ):not([dir='ltr'] *):not([data-pdf-preview]):not([data-pdf-preview] *) {
+  unicode-bidi: plaintext;
+}
+
+html[lang="fr"] .label {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+html[lang="fr"] .input,
+html[lang="fr"] .btn-primary,
+html[lang="fr"] .btn-ghost,
+html[lang="fr"] .btn-danger {
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+
+html[lang="fr"] .text-\[9px\]:not([data-pdf-preview] *) {
+  font-size: 0.6875rem;
+  line-height: 1.35;
+}
+
+html[lang="fr"] .text-\[10px\]:not([data-pdf-preview] *) {
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+html[lang="fr"] .text-\[11px\]:not([data-pdf-preview] *) {
+  font-size: 0.78125rem;
+  line-height: 1.4;
+}
+
+html[lang="fr"] .text-\[12px\]:not([data-pdf-preview] *),
+html[lang="fr"] .text-xs:not([data-pdf-preview] *) {
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+html[lang="fr"] .text-\[13px\]:not([data-pdf-preview] *) {
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+html[lang="fr"] .text-sm:not([data-pdf-preview] *) {
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+
+html[lang="fr"] .text-base:not([data-pdf-preview] *) {
+  font-size: 1.0625rem;
+  line-height: 1.5;
+}
+
+html[lang="fr"] .text-lg:not([data-pdf-preview] *) {
+  font-size: 1.1875rem;
+  line-height: 1.4;
+}
+
+html[lang="fr"] .text-xl:not([data-pdf-preview] *) {
+  font-size: 1.3125rem;
+  line-height: 1.35;
+}
+
+html[lang="fr"] .text-2xl:not([data-pdf-preview] *) {
+  font-size: 1.5625rem;
+  line-height: 1.3;
+}
+
+html[lang="fr"] .navio-bottom-nav-label {
+  font-size: 0.71875rem;
+  line-height: 1.15;
+}
