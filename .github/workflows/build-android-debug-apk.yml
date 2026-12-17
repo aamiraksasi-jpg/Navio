@@ -28,13 +28,51 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK Platform 36 and Build Tools
+      - name: Setup Android SDK Command-Line Tools & Platform 36
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "build-tools;35.0.0"
+          set -euo pipefail
+
+          # 1. Remove conflicting preinstalled SDK command-line tools on the runner
+          sudo rm -rf /usr/local/lib/android/sdk/cmdline-tools /usr/local/lib/android/sdk/tools /usr/local/lib/android/sdk/tools.old 2>/dev/null || true
+
+          # 2. Install official Android SDK Command-Line Tools (build 15859902) into a clean SDK root
+          ANDROID_SDK_DIR="$HOME/android-sdk"
+          rm -rf "$ANDROID_SDK_DIR"
+          mkdir -p "$ANDROID_SDK_DIR/cmdline-tools"
+
+          TMP_DIR="$(mktemp -d)"
+          curl -fsSL --retry 3 -o "$TMP_DIR/cmdline-tools.zip" \
+            "https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip"
+          unzip -q "$TMP_DIR/cmdline-tools.zip" -d "$TMP_DIR/extracted"
+          mv "$TMP_DIR/extracted/cmdline-tools" "$ANDROID_SDK_DIR/cmdline-tools/latest"
+          rm -rf "$TMP_DIR"
+          chmod +x "$ANDROID_SDK_DIR/cmdline-tools/latest/bin/"*
+
+          # 3. Configure ANDROID_HOME, ANDROID_SDK_ROOT, and clean PATH
+          CLEAN_PATH="$(echo "$PATH" | tr ':' '\n' | grep -v '/usr/local/lib/android/sdk' | paste -sd ':' -)"
+          export ANDROID_HOME="$ANDROID_SDK_DIR"
+          export ANDROID_SDK_ROOT="$ANDROID_SDK_DIR"
+          export PATH="$ANDROID_SDK_DIR/cmdline-tools/latest/bin:$ANDROID_SDK_DIR/platform-tools:$CLEAN_PATH"
+
+          echo "ANDROID_HOME=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+          echo "$ANDROID_SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+
+          SDKMANAGER="$ANDROID_SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          which sdkmanager
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_DIR" --version
+
+          # 4. Accept Android SDK licenses non-interactively (avoid SIGPIPE under pipefail)
+          { yes || true; } | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_DIR" --licenses
+          ls -la "$ANDROID_SDK_DIR/licenses"
+
+          # 5. Install Platform Tools, Android Platform 36, and compatible Build Tools
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_DIR" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "build-tools;35.0.0"
 
       - name: Install npm dependencies
         run: npm ci
