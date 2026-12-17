@@ -522,3 +522,230 @@ export function buildFaultTimestampFromScan(
   const ref = new Date(fallbackMs);
   return new Date(y, m - 1, d, ref.getHours(), ref.getMinutes(), ref.getSeconds(), ref.getMilliseconds()).getTime();
 }
+
+export function formatScanTableHeaders(lang: AppLang = 'ar'): string[] {
+  return lang === 'fr'
+    ? ['Date', 'Fixe', 'Abonné', 'Zone', 'Adresse', 'PBO', 'Mobiles', 'Notes']
+    : ['التاريخ', 'الثابت', 'المشترك', 'المنطقة', 'العنوان', 'PBO', 'المحمول', 'ملاحظات'];
+}
+
+export interface AiRawRecordInput {
+  date?: string | null;
+  time?: string | null;
+  landline?: string | null;
+  name?: string | null;
+  address?: string | null;
+  mobiles?: string[] | null;
+}
+
+export interface AiReviewHintInput {
+  unclearFields?: string[];
+  notes?: string | null;
+}
+
+export function buildStrictNavioScanJson(records: ScanRecord[]): string {
+  const payload = {
+    format: 'NAVIO_SCAN' as const,
+    version: 1 as const,
+    records: records.map((r) => ({
+      date: r.date.trim() ? r.date.trim() : null,
+      time: r.time && r.time.trim() ? r.time.trim() : null,
+      landline: normalizeLandline(r.landline) || r.landline.trim(),
+      name: r.name.trim(),
+      address: r.address.trim() ? r.address.trim() : null,
+      mobiles: normalizeMobilesList(r.mobiles),
+    })),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function parseAiScanRecords(
+  rawRecords: AiRawRecordInput[],
+  reviewHints: AiReviewHintInput[] = [],
+  scanDate = today(),
+  sourceImageIndex = 0
+): ScanRecord[] {
+  return rawRecords.map((raw, idx) => {
+    const hint = reviewHints[idx];
+    const unclearSet = new Set(
+      (hint?.unclearFields ?? []).map((f) => String(f).trim().toLowerCase())
+    );
+    const fieldMeta: ScanRecord['fieldMeta'] = {};
+
+    const rawDate = raw.date ?? null;
+    const { date, incompleteDate } = parseScanDate(rawDate, scanDate);
+    if (incompleteDate && typeof rawDate === 'string' && rawDate.trim()) {
+      fieldMeta.date = {
+        status: 'ambiguous',
+        originalText: rawDate.trim(),
+        sourceImageIndex,
+      };
+    } else if (unclearSet.has('date')) {
+      fieldMeta.date = { status: 'ambiguous', sourceImageIndex };
+    }
+
+    const time = parseScanTime(raw.time);
+
+    const rawLandlineStr = typeof raw.landline === 'string' ? raw.landline.trim() : '';
+    const rawLandlineDigits = normalizePhone(rawLandlineStr);
+    const landline = normalizeLandline(rawLandlineStr);
+    const landlineReconstructed =
+      rawLandlineDigits.length === 8 && !rawLandlineDigits.startsWith('0') && landline.length === 9;
+
+    if (landlineReconstructed) {
+      fieldMeta.landline = {
+        status: 'reconstructed',
+        originalText: rawLandlineStr,
+        sourceImageIndex,
+      };
+    } else if (!isValidLandline(landline)) {
+      fieldMeta.landline = {
+        status: rawLandlineStr ? 'ambiguous' : 'missing',
+        originalText: rawLandlineStr || undefined,
+        sourceImageIndex,
+      };
+    } else if (unclearSet.has('landline')) {
+      fieldMeta.landline = {
+        status: 'ambiguous',
+        originalText: rawLandlineStr || undefined,
+        sourceImageIndex,
+      };
+    }
+
+    const rawMobArray = Array.isArray(raw.mobiles) ? raw.mobiles : [];
+    const mobiles = normalizeMobilesList(rawMobArray);
+    const mobileHadLeadingZeroAdded = rawMobArray.some((m) => {
+      const digits = normalizePhone(m);
+      return digits.length === 9 && /^[567]/.test(digits);
+    });
+    const hasInvalidMobile = mobiles.some((m) => !isValidMobile(m));
+
+    if (mobileHadLeadingZeroAdded) {
+      fieldMeta.mobiles = {
+        status: 'reconstructed',
+        originalText: rawMobArray.join(' / '),
+        sourceImageIndex,
+      };
+    } else if (hasInvalidMobile || unclearSet.has('mobiles')) {
+      fieldMeta.mobiles = {
+        status: 'ambiguous',
+        originalText: rawMobArray.join(' / ') || undefined,
+        sourceImageIndex,
+      };
+    }
+
+    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+    if (!name) {
+      fieldMeta.name = { status: 'missing', sourceImageIndex };
+    } else if (unclearSet.has('name')) {
+      fieldMeta.name = { status: 'ambiguous', originalText: name, sourceImageIndex };
+    }
+
+    const address = typeof raw.address === 'string' ? raw.address.trim() : '';
+    if (address && unclearSet.has('address')) {
+      fieldMeta.address = { status: 'ambiguous', originalText: address, sourceImageIndex };
+    }
+
+    const notes = typeof hint?.notes === 'string' && hint.notes.trim() ? hint.notes.trim() : undefined;
+
+    return {
+      id: uid(),
+      date,
+      time,
+      landline,
+      name,
+      address,
+      mobiles,
+      sourceRowNumber: idx + 1,
+      sourceImageIndex,
+      ...(incompleteDate ? { incompleteDate: true } : {}),
+      ...(notes ? { notes } : {}),
+      ...(Object.keys(fieldMeta).length > 0 ? { fieldMeta } : {}),
+    };
+  });
+}
+
+export interface ExistingFaultMergePlan {
+  existingFault: Fault;
+  existingMobiles: string[];
+  missingMobiles: string[];
+  mergedMobiles: string[];
+  nameDiffers: boolean;
+  addressDiffers: boolean;
+}
+
+function normalizeTextCompare(v: string | undefined): string {
+  return (v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function planExistingFaultMerge(
+  existingFault: Fault,
+  incomingName: string,
+  incomingAddress: string,
+  incomingMobiles: string[]
+): ExistingFaultMergePlan {
+  const existingMobiles = normalizeMobilesList([
+    existingFault.phone,
+    ...(existingFault.extraPhones ?? []),
+  ]);
+  const existingSet = new Set(existingMobiles);
+  const cleanIncoming = normalizeMobilesList(incomingMobiles);
+  const missingMobiles = cleanIncoming.filter((m) => !existingSet.has(m));
+  const mergedMobiles = [...existingMobiles, ...missingMobiles];
+
+  const exName = normalizeTextCompare(existingFault.customerName);
+  const inName = normalizeTextCompare(incomingName);
+  const exLandline = normalizeLandline(existingFault.phone2);
+  const nameDiffers =
+    Boolean(inName) &&
+    Boolean(exName) &&
+    inName !== exName &&
+    inName !== normalizeTextCompare(exLandline);
+
+  const exAddr = normalizeTextCompare(existingFault.address);
+  const inAddr = normalizeTextCompare(incomingAddress);
+  const addressDiffers = Boolean(inAddr) && Boolean(exAddr) && inAddr !== exAddr;
+
+  return {
+    existingFault,
+    existingMobiles,
+    missingMobiles,
+    mergedMobiles,
+    nameDiffers,
+    addressDiffers,
+  };
+}
+
+export function buildMergedFaultPatch(
+  existingFault: Fault,
+  missingMobiles: string[]
+): Fault {
+  const existingOrdered: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [existingFault.phone, ...(existingFault.extraPhones ?? [])]) {
+    const norm = normalizeMobile(raw);
+    const trimmed = raw?.trim() ?? '';
+    const key = norm || trimmed;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    existingOrdered.push(norm || trimmed);
+  }
+  for (const raw of missingMobiles) {
+    const norm = normalizeMobile(raw);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    existingOrdered.push(norm);
+  }
+
+  const primaryPhone = existingFault.phone?.trim()
+    ? normalizeMobile(existingFault.phone) || existingFault.phone.trim()
+    : existingOrdered[0] ?? '';
+  const extraPhones = existingOrdered.filter((p) => p !== primaryPhone);
+
+  return {
+    ...existingFault,
+    phone: primaryPhone,
+    extraPhones: extraPhones.length > 0 ? extraPhones : undefined,
+  };
+}
+

@@ -375,10 +375,10 @@ export function SearchPage({
   const hasNonDefault = hasDateWindow || options.fields.length > 0 || options.sort !== 'newest';
   const locale = dateLocaleForLang(lang);
   const rangeLabel =
-    options.datePreset === 'specific'
-      ? new Date(range!.from).toLocaleDateString(locale)
-      : options.datePreset === 'custom'
-        ? `${new Date(range!.from).toLocaleDateString(locale)} - ${new Date(range!.to).toLocaleDateString(locale)}`
+    options.datePreset === 'specific' && range
+      ? new Date(range.from).toLocaleDateString(locale)
+      : options.datePreset === 'custom' && range
+        ? `${new Date(range.from).toLocaleDateString(locale)} - ${new Date(range.to).toLocaleDateString(locale)}`
         : getDatePresetLabel(options.datePreset, lang);
 
   const applyOptions = (next: SearchUiOptions) => {

@@ -10,24 +10,33 @@ import {
   ClipboardCheck,
   Copy,
   Eraser,
+  Eye,
   FileJson,
   FileSpreadsheet,
   FolderOpen,
   GitMerge,
+  Image as ImageIcon,
+  MapPin,
   Plus,
+  RefreshCw,
   ScanLine,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Wrench,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
+import { copyTextToClipboard } from '../lib/clipboard';
 import { saveFault, saveScanSheet, today, uid } from '../lib/repo';
 import {
   analyzeSheetDuplicates,
   buildFaultTimestampFromScan,
+  buildMergedFaultPatch,
+  buildStrictNavioScanJson,
   CHATGPT_FORMAT_EXAMPLE,
   computeSheetMetrics,
+  formatScanTableHeaders,
   getChatGptPromptTemplate,
   isValidLandline,
   isValidMobile,
@@ -35,17 +44,28 @@ import {
   normalizeMobile,
   normalizeMobilesList,
   parseNavioScanJson,
+  planExistingFaultMerge,
 } from '../lib/navioScan';
 import { formatDateTime } from '../lib/timeTracking';
-import type { Fault, ScanRecord, ScanSheet, ScanSheetStatus } from '../lib/types';
+import type {
+  Fault,
+  ScanFieldMeta,
+  ScanNormalizedBBox,
+  ScanRecord,
+  ScanSemanticFieldKey,
+  ScanSheet,
+  ScanSheetStatus,
+} from '../lib/types';
 import { CallButton } from '../components/CallButton';
+import { NavioAiScanSection, type AiScanImageItem } from '../components/NavioAiScanSection';
+import { FieldStatusTag, ScanImageInspector } from '../components/ScanFieldHelpers';
 import { PageHeader } from '../components/PageHeader';
 import { FaultDetailView, LineHistoryView, type LineTarget } from '../components/RecordDetailSheets';
 import { EmptyState, FaultStatusBadge } from '../components/StatusBadge';
 import type { FaultsFilter } from './FaultsPage';
 import { FaultFormPage } from './FaultFormPage';
 
-type ScanViewMode = 'paste' | 'review';
+type ScanViewMode = 'paste' | 'ai' | 'review';
 type SheetListFilter = 'active' | 'archived';
 
 function SheetStatusBadge({ status }: { status: ScanSheetStatus }) {
@@ -93,7 +113,7 @@ export function ScanPage({
   onOpenPbo?: (pboId: string) => void;
   onOpenFaults?: (filter: FaultsFilter) => void;
 }) {
-  const { scanSheets, faults, refresh } = useData();
+  const { scanSheets, faults, areas, pbos, neighborhoods, refresh } = useData();
   const { lang, t, tr } = useLanguage();
 
   const [viewMode, setViewMode] = useState<ScanViewMode>(() =>
@@ -119,6 +139,20 @@ export function ScanPage({
   } | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Session inspection images & active bbox highlight for Imported Data Review
+  const [inspectionMediaBySheet, setInspectionMediaBySheet] = useState<
+    Record<string, Record<number, { url: string; name: string }>>
+  >({});
+  const [activeReviewImgIdx, setActiveReviewImgIdx] = useState(0);
+  const [reviewHighlight, setReviewHighlight] = useState<{
+    recordId: string;
+    field: ScanSemanticFieldKey;
+    imageIndex: number;
+    bbox?: ScanNormalizedBBox;
+    label: string;
+    status?: ScanFieldMeta['status'];
+  } | null>(null);
+
   // Linked fault drill-down from inside Imported Data Review
   const [selectedFault, setSelectedFault] = useState<Fault | null>(null);
   const [selectedLine, setSelectedLine] = useState<LineTarget | null>(null);
@@ -126,8 +160,37 @@ export function ScanPage({
   const [prefillFault, setPrefillFault] = useState<Partial<Fault> | null>(null);
   const [faultFormOpen, setFaultFormOpen] = useState(false);
 
+  // Lifted NAVIO AI SCAN state so switching tabs preserves uploaded images & AI results
+  const [aiImages, setAiImages] = useState<AiScanImageItem[]>([]);
+  const [aiSelectedIds, setAiSelectedIds] = useState<Set<string>>(new Set());
+
   const syncedSheetKeyRef = useRef<string>('');
+  const draftRecordsRef = useRef<ScanRecord[]>([]);
+  const inspectorCardRef = useRef<HTMLDivElement | null>(null);
+  const ownedInspectionUrlsRef = useRef<Set<string>>(new Set());
+  const aiImagesRef = useRef<AiScanImageItem[]>([]);
   const promptTemplate = useMemo(() => getChatGptPromptTemplate(lang), [lang]);
+
+  useEffect(() => {
+    draftRecordsRef.current = draftRecords;
+  }, [draftRecords]);
+
+  useEffect(() => {
+    aiImagesRef.current = aiImages;
+  }, [aiImages]);
+
+  useEffect(() => {
+    const urls = ownedInspectionUrlsRef.current;
+    return () => {
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+      urls.clear();
+      for (const img of aiImagesRef.current) {
+        URL.revokeObjectURL(img.previewUrl);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (initialSheetId) {
@@ -147,6 +210,7 @@ export function ScanPage({
   useEffect(() => {
     if (!activeSheet) {
       syncedSheetKeyRef.current = '';
+      draftRecordsRef.current = [];
       setDraftRecords([]);
       return;
     }
@@ -154,7 +218,9 @@ export function ScanPage({
     const nextKey = `${activeSheet.id}:${activeSheet.updatedAt}`;
     if (prevKey !== nextKey) {
       syncedSheetKeyRef.current = nextKey;
-      setDraftRecords(activeSheet.records.map((r) => ({ ...r, mobiles: [...r.mobiles] })));
+      const cloned = activeSheet.records.map((r) => ({ ...r, mobiles: [...r.mobiles] }));
+      draftRecordsRef.current = cloned;
+      setDraftRecords(cloned);
       if (!prevKey.startsWith(`${activeSheet.id}:`)) {
         setSelectedIds(
           new Set(
@@ -246,7 +312,13 @@ export function ScanPage({
 
   const openSheetForReview = (sheet: ScanSheet) => {
     setActiveSheetId(sheet.id);
-    setDraftRecords(sheet.records.map((r) => ({ ...r, mobiles: [...r.mobiles] })));
+    const cloned = sheet.records.map((r) => ({
+      ...r,
+      mobiles: [...r.mobiles],
+      fieldMeta: r.fieldMeta ? { ...r.fieldMeta } : undefined,
+    }));
+    draftRecordsRef.current = cloned;
+    setDraftRecords(cloned);
     syncedSheetKeyRef.current = `${sheet.id}:${sheet.updatedAt}`;
     setSelectedIds(
       new Set(
@@ -256,6 +328,8 @@ export function ScanPage({
       )
     );
     setReviewBanner(null);
+    setReviewHighlight(null);
+    setActiveReviewImgIdx(0);
     setViewMode('review');
     window.scrollTo({ top: 0 });
   };
@@ -283,19 +357,158 @@ export function ScanPage({
       await refresh();
       setPasteText('');
       openSheetForReview(created);
+    } catch {
+      setParseError(
+        tr(
+          'تعذر حفظ ورقة البيانات في التخزين المحلي.',
+          'Impossible d’enregistrer la feuille dans le stockage local.'
+        )
+      );
     } finally {
       setBusy(false);
     }
   };
 
-  const handleCopyPrompt = async () => {
-    try {
-      await navigator.clipboard.writeText(promptTemplate);
-      setCopiedPrompt(true);
-      setTimeout(() => setCopiedPrompt(false), 2000);
-    } catch {
-      setCopiedPrompt(false);
+  const handleImportFromAi = async (
+    records: ScanRecord[],
+    scanDate: string,
+    inspectionBlobs: Record<number, { blob: Blob; name: string }>
+  ) => {
+    const now = Date.now();
+    const created = await saveScanSheet({
+      id: uid(),
+      title: `${scanDate} · AI SCAN`,
+      scanDate,
+      status: 'under_review',
+      records,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const mediaMap: Record<number, { url: string; name: string }> = {};
+    for (const [k, item] of Object.entries(inspectionBlobs)) {
+      const url = URL.createObjectURL(item.blob);
+      ownedInspectionUrlsRef.current.add(url);
+      mediaMap[Number(k)] = { url, name: item.name };
     }
+    if (Object.keys(mediaMap).length > 0) {
+      setInspectionMediaBySheet((prev) => ({
+        ...prev,
+        [created.id]: mediaMap,
+      }));
+    }
+    await refresh();
+    openSheetForReview(created);
+  };
+
+  const handleCopyPrompt = async () => {
+    const res = await copyTextToClipboard(promptTemplate, lang);
+    setCopiedPrompt(res.ok);
+    if (res.ok) setTimeout(() => setCopiedPrompt(false), 2000);
+  };
+
+  const matchAreaRecord = (areaCode?: string) => {
+    const q = (areaCode ?? '').trim().toUpperCase();
+    if (!q) return undefined;
+    return areas.find((a) => a.code.trim().toUpperCase() === q);
+  };
+
+  const matchPboRecord = (pboNumber?: string, areaId?: string) => {
+    const norm = (s: string) => s.toUpperCase().replace(/\bPBO\b/gi, '').replace(/[\s\-_]+/g, '');
+    const q = norm(pboNumber ?? '');
+    if (!q) return undefined;
+    return (
+      pbos.find((p) => (!areaId || p.areaId === areaId) && norm(p.number) === q) ??
+      pbos.find((p) => norm(p.number) === q)
+    );
+  };
+
+  const withEditedFieldMeta = (
+    cur: ScanRecord,
+    field: ScanSemanticFieldKey
+  ): ScanRecord['fieldMeta'] => {
+    const prev = cur.fieldMeta?.[field];
+    if (!cur.fieldMeta && !prev) return cur.fieldMeta;
+    return {
+      ...cur.fieldMeta,
+      [field]: {
+        ...prev,
+        status: 'corrected',
+        reason: undefined,
+      },
+    };
+  };
+
+  const formatRecordRowTsv = (rec: ScanRecord): string =>
+    [
+      rec.date,
+      rec.landline,
+      rec.name,
+      rec.areaCode ?? '',
+      rec.address,
+      rec.pboNumber ?? '',
+      rec.mobiles.join(' / '),
+      rec.notes ?? '',
+    ].join('\t');
+
+  const handleCopyReviewTable = async (rowsToCopy: ScanRecord[], label: string) => {
+    if (rowsToCopy.length === 0) {
+      setReviewBanner({
+        type: 'error',
+        text: tr('لا توجد سجلات محددة للنسخ.', 'Aucune fiche sélectionnée à copier.'),
+      });
+      return;
+    }
+    const headers = formatScanTableHeaders(lang).join('\t');
+    const body = rowsToCopy.map((r) => formatRecordRowTsv(r)).join('\n');
+    const res = await copyTextToClipboard(`${headers}\n${body}`, lang);
+    setReviewBanner({
+      type: res.ok ? 'success' : 'error',
+      text: res.ok
+        ? tr(`تم نسخ ${label} (${rowsToCopy.length}) إلى الحافظة.`, `${label} (${rowsToCopy.length}) copiée(s).`)
+        : res.error || tr('تعذر النسخ إلى الحافظة.', 'Impossible de copier.'),
+    });
+  };
+
+  const handleCopyReviewJson = async (rowsToCopy: ScanRecord[]) => {
+    if (rowsToCopy.length === 0) {
+      setReviewBanner({
+        type: 'error',
+        text: tr('لا توجد سجلات محددة للنسخ.', 'Aucune fiche sélectionnée à copier.'),
+      });
+      return;
+    }
+    const res = await copyTextToClipboard(buildStrictNavioScanJson(rowsToCopy), lang);
+    setReviewBanner({
+      type: res.ok ? 'success' : 'error',
+      text: res.ok
+        ? tr(
+            `تم نسخ ${rowsToCopy.length} سجل بصيغة NAVIO_SCAN JSON.`,
+            `${rowsToCopy.length} fiche(s) copiée(s) en JSON NAVIO_SCAN.`
+          )
+        : res.error || tr('تعذر النسخ إلى الحافظة.', 'Impossible de copier.'),
+    });
+  };
+
+  const inspectRecordField = (
+    rec: ScanRecord,
+    field: ScanSemanticFieldKey,
+    label: string
+  ) => {
+    const meta = rec.fieldMeta?.[field];
+    const targetIdx = meta?.sourceImageIndex ?? rec.sourceImageIndex ?? 0;
+    const sheetMedia = activeSheet ? inspectionMediaBySheet[activeSheet.id] : undefined;
+    if (sheetMedia?.[targetIdx]) {
+      setActiveReviewImgIdx(targetIdx);
+    }
+    setReviewHighlight({
+      recordId: rec.id,
+      field,
+      imageIndex: targetIdx,
+      bbox: meta?.bbox,
+      label,
+      status: meta?.status,
+    });
+    inspectorCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 
   const updateDraftRecord = (
@@ -303,18 +516,21 @@ export function ScanPage({
     updater: (r: ScanRecord) => ScanRecord,
     persistImmediately = false
   ) => {
-    setDraftRecords((prev) => {
-      const next = prev.map((r) => (r.id === recordId ? updater(r) : r));
-      if (persistImmediately && activeSheet) {
-        void persistRecords(activeSheet, next);
-      }
-      return next;
-    });
+    const next = draftRecordsRef.current.map((r) => (r.id === recordId ? updater(r) : r));
+    draftRecordsRef.current = next;
+    setDraftRecords(next);
+    if (persistImmediately && activeSheet) {
+      void persistRecords(activeSheet, next).catch((err) => {
+        console.error('Failed to persist scan sheet changes:', err);
+      });
+    }
   };
 
   const handleBlurSave = () => {
     if (!activeSheet) return;
-    void persistRecords(activeSheet, draftRecords);
+    void persistRecords(activeSheet, draftRecordsRef.current).catch((err) => {
+      console.error('Failed to persist scan sheet on blur:', err);
+    });
   };
 
   const handleMergeDuplicateGroup = async (
@@ -330,7 +546,7 @@ export function ScanPage({
         groupRecords.filter((r) => r.id !== primary.id).map((r) => r.id)
       );
 
-      const nextRecords = draftRecords.map((r) => {
+      const nextRecords = draftRecordsRef.current.map((r) => {
         if (r.id === primary.id) {
           return { ...r, mobiles: mergedMobiles };
         }
@@ -340,6 +556,7 @@ export function ScanPage({
         return r;
       });
 
+      draftRecordsRef.current = nextRecords;
       setDraftRecords(nextRecords);
       setSelectedIds((prev) => {
         const next = new Set(prev);
@@ -357,6 +574,11 @@ export function ScanPage({
           `تم دمج ${dupIds.size + 1} سجلات للخط ${primary.landline} والاحتفاظ بجميع أرقام الجوال (${mergedMobiles.length}).`,
           `${dupIds.size + 1} fiches fusionnées pour le fixe ${primary.landline} (${mergedMobiles.length} mobiles conservés).`
         ),
+      });
+    } catch {
+      setReviewBanner({
+        type: 'error',
+        text: tr('تعذر حفظ الدمج، حاول مرة أخرى.', 'Impossible d’enregistrer la fusion.'),
       });
     } finally {
       setBusy(false);
@@ -388,12 +610,36 @@ export function ScanPage({
       if (!targets.some((target) => target.id === r.id)) return;
       const landline = normalizeLandline(r.landline);
       const mobiles = normalizeMobilesList(r.mobiles);
+      const invalidMobile = mobiles.find((m) => !isValidMobile(m));
       const dateOk = /^\d{4}-\d{2}-\d{2}$/.test(r.date.trim());
+      const unconfirmedLandlineZero = r.fieldMeta?.landline?.status === 'reconstructed';
+      const unconfirmedMobileZero = r.fieldMeta?.mobiles?.status === 'reconstructed';
       if (!isValidLandline(landline)) {
         invalidRows.push(
           tr(
             `سجل #${idx + 1}: الهاتف الثابت يجب أن يكون 9 أرقام يبدأ بـ 0`,
             `Fiche #${idx + 1} : le fixe doit comporter 9 chiffres commençant par 0`
+          )
+        );
+      } else if (unconfirmedLandlineZero) {
+        invalidRows.push(
+          tr(
+            `سجل #${idx + 1}: أكّد الصفر الأول المستكمل للهاتف الثابت قبل الاعتماد`,
+            `Fiche #${idx + 1} : confirmez le 0 initial reconstruit du fixe`
+          )
+        );
+      } else if (invalidMobile) {
+        invalidRows.push(
+          tr(
+            `سجل #${idx + 1}: رقم الجوال (${invalidMobile}) يجب أن يكون 10 أرقام يبدأ بـ 0`,
+            `Fiche #${idx + 1} : mobile invalide (${invalidMobile}) — 10 chiffres requis`
+          )
+        );
+      } else if (unconfirmedMobileZero) {
+        invalidRows.push(
+          tr(
+            `سجل #${idx + 1}: أكّد الصفر الأول المستكمل لرقم الجوال قبل الاعتماد`,
+            `Fiche #${idx + 1} : confirmez le 0 initial reconstruit du mobile`
           )
         );
       } else if (!dateOk) {
@@ -404,12 +650,24 @@ export function ScanPage({
           )
         );
       } else {
+        const matchedArea = r.areaId
+          ? areas.find((a) => a.id === r.areaId)
+          : matchAreaRecord(r.areaCode);
+        const matchedPbo = r.pboId
+          ? pbos.find((p) => p.id === r.pboId)
+          : matchPboRecord(r.pboNumber, matchedArea?.id);
+
         normalizedById.set(r.id, {
           ...r,
           landline,
           mobiles,
           name: r.name.trim(),
           address: r.address.trim(),
+          areaCode: (r.areaCode ?? matchedArea?.code ?? '').trim() || undefined,
+          areaId: matchedArea?.id,
+          pboNumber: (r.pboNumber ?? matchedPbo?.number ?? '').trim() || undefined,
+          pboId: matchedPbo?.id,
+          notes: r.notes?.trim() || undefined,
           incompleteDate: false,
         });
       }
@@ -430,29 +688,78 @@ export function ScanPage({
     try {
       const createdByRecordId = new Map<string, Fault>();
       const baseNow = Date.now();
+      let mergedCount = 0;
+      let createdCount = 0;
+      let addedMobilesCount = 0;
+      let metadataWarningCount = 0;
+
+      // Track live faults by landline so multiple records inside same batch also merge cleanly
+      const liveFaultByLandline = new Map<string, Fault>();
+      for (const f of faults) {
+        const ll = normalizeLandline(f.phone2);
+        if (!ll) continue;
+        const current = liveFaultByLandline.get(ll);
+        if (!current) {
+          liveFaultByLandline.set(ll, f);
+        } else {
+          // Prefer open fault first, otherwise newest by date
+          const curOpen = current.status !== 'completed';
+          const candOpen = f.status !== 'completed';
+          if ((candOpen && !curOpen) || (candOpen === curOpen && f.date > current.date)) {
+            liveFaultByLandline.set(ll, f);
+          }
+        }
+      }
 
       for (const target of targets) {
         const clean = normalizedById.get(target.id)!;
-        const primaryMobile = clean.mobiles[0] ?? '';
-        const extraPhones = clean.mobiles.slice(1);
-        const created = await saveFault({
-          customerId: clean.landline,
-          customerName: clean.name || clean.landline,
-          address: clean.address,
-          phone: primaryMobile,
-          phone2: clean.landline,
-          ...(extraPhones.length > 0 ? { extraPhones } : {}),
-          pboNumber: '',
-          faultType: '',
-          description: '',
-          notes: '',
-          photos: [],
-          status: 'pending',
-          date: buildFaultTimestampFromScan(clean.date, clean.time, baseNow),
-          scanSheetId: activeSheet.id,
-          scanRecordId: clean.id,
-        });
-        createdByRecordId.set(clean.id, created);
+        const existingFault = liveFaultByLandline.get(clean.landline);
+
+        if (existingFault) {
+          const plan = planExistingFaultMerge(
+            existingFault,
+            clean.name,
+            clean.address,
+            clean.mobiles
+          );
+          if (plan.nameDiffers || plan.addressDiffers) {
+            metadataWarningCount += 1;
+          }
+          let savedFault = existingFault;
+          if (plan.missingMobiles.length > 0) {
+            const patched = buildMergedFaultPatch(existingFault, plan.missingMobiles);
+            savedFault = await saveFault(patched);
+            addedMobilesCount += plan.missingMobiles.length;
+          }
+          liveFaultByLandline.set(clean.landline, savedFault);
+          createdByRecordId.set(clean.id, savedFault);
+          mergedCount += 1;
+        } else {
+          const primaryMobile = clean.mobiles[0] ?? '';
+          const extraPhones = clean.mobiles.slice(1);
+          const created = await saveFault({
+            customerId: clean.landline,
+            customerName: clean.name || clean.landline,
+            address: clean.address,
+            phone: primaryMobile,
+            phone2: clean.landline,
+            ...(extraPhones.length > 0 ? { extraPhones } : {}),
+            ...(clean.areaId ? { areaId: clean.areaId } : {}),
+            ...(clean.pboId ? { pboId: clean.pboId } : {}),
+            pboNumber: clean.pboNumber ?? '',
+            faultType: '',
+            description: '',
+            notes: clean.notes ?? '',
+            photos: [],
+            status: 'pending',
+            date: buildFaultTimestampFromScan(clean.date, clean.time, baseNow),
+            scanSheetId: activeSheet.id,
+            scanRecordId: clean.id,
+          });
+          liveFaultByLandline.set(clean.landline, created);
+          createdByRecordId.set(clean.id, created);
+          createdCount += 1;
+        }
       }
 
       const approvedAt = Date.now();
@@ -467,6 +774,7 @@ export function ScanPage({
         };
       });
 
+      draftRecordsRef.current = nextRecords;
       setDraftRecords(nextRecords);
       setSelectedIds((prev) => {
         const next = new Set(prev);
@@ -475,12 +783,195 @@ export function ScanPage({
       });
 
       await persistRecords(activeSheet, nextRecords);
+
+      const parts: string[] = [];
+      if (createdCount > 0) {
+        parts.push(
+          tr(`إنشاء ${createdCount} عطل جديد`, `${createdCount} nouveau(x) dérangement(s) créé(s)`)
+        );
+      }
+      if (mergedCount > 0) {
+        parts.push(
+          tr(
+            `دمج ${mergedCount} سجل على خطوط ثابتة موجودة (إضافة ${addedMobilesCount} رقم جوال ناقص مع حفظ الاسم والعنوان الأصليين)`,
+            `${mergedCount} fusionné(s) sur fixe(s) existant(s) (+${addedMobilesCount} mobile(s) manquant(s))`
+          )
+        );
+      }
+      if (metadataWarningCount > 0) {
+        parts.push(
+          tr(
+            `تنبيه: ${metadataWarningCount} سجل اختلف فيه الاسم أو العنوان ولم يُستبدل تلقائياً`,
+            `Attention : ${metadataWarningCount} fiche(s) avec nom/adresse différent(s) non écrasé(s)`
+          )
+        );
+      }
+
       setReviewBanner({
         type: 'success',
+        text: parts.join(' · '),
+      });
+    } catch {
+      setReviewBanner({
+        type: 'error',
         text: tr(
-          `تم اعتماد ${createdByRecordId.size} سجل وإنشاء الأعطال في NAVIO بنجاح.`,
-          `${createdByRecordId.size} fiche(s) validée(s) et ajoutée(s) aux dérangements.`
+          'حدث خطأ أثناء حفظ الأعطال المعتمدة. تأكد من مساحة التخزين وحاول مجدداً.',
+          'Erreur lors de l’enregistrement des dérangements validés.'
         ),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMergeRecordIntoExistingFault = async (
+    rec: ScanRecord,
+    targetFault: Fault
+  ) => {
+    if (!activeSheet || busy) return;
+    const plan = planExistingFaultMerge(
+      targetFault,
+      rec.name,
+      rec.address,
+      normalizeMobilesList(rec.mobiles)
+    );
+    setBusy(true);
+    setReviewBanner(null);
+    try {
+      const savedFault =
+        plan.missingMobiles.length > 0
+          ? await saveFault(buildMergedFaultPatch(targetFault, plan.missingMobiles))
+          : targetFault;
+
+      const approvedAt = Date.now();
+      const nextRecords = draftRecordsRef.current.map((r) =>
+        r.id === rec.id
+          ? {
+              ...r,
+              landline: normalizeLandline(r.landline),
+              mobiles: normalizeMobilesList(r.mobiles),
+              approvedFaultId: savedFault.id,
+              approvedAt,
+            }
+          : r
+      );
+      draftRecordsRef.current = nextRecords;
+      setDraftRecords(nextRecords);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(rec.id);
+        return next;
+      });
+      await persistRecords(activeSheet, nextRecords);
+
+      setReviewBanner({
+        type: 'success',
+        text:
+          plan.missingMobiles.length > 0
+            ? tr(
+                `تمت إضافة ${plan.missingMobiles.length} رقم جوال مفقود إلى العطل الموجود للخط ${normalizeLandline(rec.landline)} مع الاحتفاظ بالأرقام والبيانات السابقة.`,
+                `${plan.missingMobiles.length} mobile(s) manquant(s) ajouté(s) au dérangement existant (${normalizeLandline(rec.landline)}).`
+              )
+            : tr(
+                `تم ربط السجل بالعطل الموجود للخط ${normalizeLandline(rec.landline)} بدون إنشاء تكرار.`,
+                `Fiche liée au dérangement existant (${normalizeLandline(rec.landline)}) sans doublon.`
+              ),
+      });
+    } catch {
+      setReviewBanner({
+        type: 'error',
+        text: tr('تعذر تحديث العطل الموجود.', 'Impossible de mettre à jour le dérangement existant.'),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateSeparateFaultForRecord = async (rec: ScanRecord) => {
+    if (!activeSheet || busy) return;
+    const landline = normalizeLandline(rec.landline);
+    const mobiles = normalizeMobilesList(rec.mobiles);
+    if (!isValidLandline(landline)) {
+      setReviewBanner({
+        type: 'error',
+        text: tr('الهاتف الثابت غير مكتمل (9 أرقام تبدأ بـ 0).', 'Fixe invalide (9 chiffres).'),
+      });
+      return;
+    }
+    const invalidMob = mobiles.find((m) => !isValidMobile(m));
+    if (invalidMob) {
+      setReviewBanner({
+        type: 'error',
+        text: tr(`رقم الجوال غير صالح (${invalidMob}).`, `Mobile invalide (${invalidMob}).`),
+      });
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rec.date.trim())) {
+      setReviewBanner({
+        type: 'error',
+        text: tr('يرجى إدخال التاريخ كاملاً أولاً.', 'Veuillez saisir une date complète.'),
+      });
+      return;
+    }
+
+    setBusy(true);
+    setReviewBanner(null);
+    try {
+      const matchedArea = rec.areaId
+        ? areas.find((a) => a.id === rec.areaId)
+        : matchAreaRecord(rec.areaCode);
+      const matchedPbo = rec.pboId
+        ? pbos.find((p) => p.id === rec.pboId)
+        : matchPboRecord(rec.pboNumber, matchedArea?.id);
+
+      const created = await saveFault({
+        customerId: landline,
+        customerName: rec.name.trim() || landline,
+        address: rec.address.trim(),
+        phone: mobiles[0] ?? '',
+        phone2: landline,
+        ...(mobiles.length > 1 ? { extraPhones: mobiles.slice(1) } : {}),
+        ...(matchedArea?.id ? { areaId: matchedArea.id } : {}),
+        ...(matchedPbo?.id ? { pboId: matchedPbo.id } : {}),
+        pboNumber: (rec.pboNumber ?? matchedPbo?.number ?? '').trim(),
+        faultType: '',
+        description: '',
+        notes: rec.notes?.trim() ?? '',
+        photos: [],
+        status: 'pending',
+        date: buildFaultTimestampFromScan(rec.date, rec.time, Date.now()),
+        scanSheetId: activeSheet.id,
+        scanRecordId: rec.id,
+      });
+
+      const approvedAt = Date.now();
+      const nextRecords = draftRecordsRef.current.map((r) =>
+        r.id === rec.id
+          ? {
+              ...r,
+              landline,
+              mobiles,
+              approvedFaultId: created.id,
+              approvedAt,
+            }
+          : r
+      );
+      draftRecordsRef.current = nextRecords;
+      setDraftRecords(nextRecords);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(rec.id);
+        return next;
+      });
+      await persistRecords(activeSheet, nextRecords);
+      setReviewBanner({
+        type: 'success',
+        text: tr('تم إنشاء عطل منفصل جديد في NAVIO.', 'Nouveau dérangement séparé créé.'),
+      });
+    } catch {
+      setReviewBanner({
+        type: 'error',
+        text: tr('حدث خطأ أثناء إنشاء العطل.', 'Erreur lors de la création.'),
       });
     } finally {
       setBusy(false);
@@ -492,13 +983,18 @@ export function ScanPage({
     setBusy(true);
     setReviewBanner(null);
     try {
-      await persistRecords(activeSheet, draftRecords, 'archived');
+      await persistRecords(activeSheet, draftRecordsRef.current, 'archived');
       setReviewBanner({
         type: 'success',
         text: tr(
           'تم نقل الملف إلى أرشيف NAVIO SCAN مع الاحتفاظ بجميع السجلات والأعطال المرتبطة.',
           'Feuille archivée dans NAVIO SCAN avec toutes ses fiches et dérangements liés.'
         ),
+      });
+    } catch {
+      setReviewBanner({
+        type: 'error',
+        text: tr('تعذر أرشفة الملف حالياً.', 'Impossible d’archiver la feuille.'),
       });
     } finally {
       setBusy(false);
@@ -542,10 +1038,15 @@ export function ScanPage({
         subtitle={
           viewMode === 'review' && activeSheet
             ? tr(`Imported Data Review · ورقة ${activeSheet.title}`, `Imported Data Review · Feuille ${activeSheet.title}`)
-            : tr(
-                'استقبال ومراجعة بيانات الأعطال المستخرجة عبر ChatGPT',
-                'Importer et réviser les fiches extraites via ChatGPT'
-              )
+            : viewMode === 'ai'
+              ? tr(
+                  'قراءة صور وجداول الأعطال بالذكاء الاصطناعي المجاني (NAVIO AI SCAN)',
+                  'Analyse intelligente gratuite des documents (NAVIO AI SCAN)'
+                )
+              : tr(
+                  'استقبال ومراجعة بيانات الأعطال عبر NAVIO AI SCAN أو Paste Data',
+                  'Importer et réviser les fiches via NAVIO AI SCAN ou Paste Data'
+                )
         }
         icon={ScanLine}
         action={
@@ -570,22 +1071,38 @@ export function ScanPage({
         }
       />
 
-      {/* Primary Two-Interface Switcher */}
-      <div className="grid grid-cols-2 gap-2 mb-4">
+      {/* Primary Interface Switcher */}
+      <div className="grid grid-cols-3 gap-2 mb-4">
         <button
           type="button"
           onClick={() => {
             if (viewMode === 'review') handleBlurSave();
             setViewMode('paste');
           }}
-          className={`rounded-xl py-2.5 px-3 text-xs font-extrabold border flex items-center justify-center gap-1.5 transition-all ${
+          className={`rounded-xl min-h-[44px] py-2 px-2 text-[11px] leading-tight font-extrabold border flex items-center justify-center gap-1.5 text-center transition-all ${
             viewMode === 'paste'
               ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300 shadow-sm'
               : 'bg-navy-800 border-navy-600/60 text-gray-400 hover:text-gray-200'
           }`}
         >
-          <FileJson size={15} />
+          <FileJson size={14} className="shrink-0" />
           <span>Paste Data</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (viewMode === 'review') handleBlurSave();
+            setViewMode('ai');
+          }}
+          className={`rounded-xl min-h-[44px] py-2 px-2 text-[11px] leading-tight font-extrabold border flex items-center justify-center gap-1.5 text-center transition-all ${
+            viewMode === 'ai'
+              ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300 shadow-sm'
+              : 'bg-navy-800 border-navy-600/60 text-gray-400 hover:text-gray-200'
+          }`}
+        >
+          <Sparkles size={14} className="shrink-0" />
+          <span>NAVIO AI SCAN</span>
         </button>
 
         <button
@@ -598,16 +1115,31 @@ export function ScanPage({
               openSheetForReview(sheetsWithMetrics[0].sheet);
             }
           }}
-          className={`rounded-xl py-2.5 px-3 text-xs font-extrabold border flex items-center justify-center gap-1.5 transition-all disabled:opacity-45 ${
+          className={`rounded-xl min-h-[44px] py-2 px-2 text-[11px] leading-tight font-extrabold border flex items-center justify-center gap-1.5 text-center transition-all disabled:opacity-45 ${
             viewMode === 'review'
               ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300 shadow-sm'
               : 'bg-navy-800 border-navy-600/60 text-gray-400 hover:text-gray-200'
           }`}
         >
-          <ClipboardCheck size={15} />
+          <ClipboardCheck size={14} className="shrink-0" />
           <span>Imported Data Review</span>
         </button>
       </div>
+
+      {/* VIEW 0: NAVIO AI SCAN (FREE GEMINI AI DOCUMENT RECOGNITION) */}
+      {viewMode === 'ai' && (
+        <NavioAiScanSection
+          images={aiImages}
+          setImages={setAiImages}
+          selectedRecordIds={aiSelectedIds}
+          setSelectedRecordIds={setAiSelectedIds}
+          onImportToReview={handleImportFromAi}
+          onOpenPasteMode={() => {
+            setViewMode('paste');
+            window.scrollTo({ top: 0 });
+          }}
+        />
+      )}
 
       {/* VIEW 1: PASTE DATA & SAVED SHEETS LIST */}
       {viewMode === 'paste' && (
@@ -807,11 +1339,41 @@ export function ScanPage({
       )}
 
       {/* VIEW 2: IMPORTED DATA REVIEW */}
-      {viewMode === 'review' && activeSheet && activeSheetMetrics && (
+      {viewMode === 'review' && activeSheet && activeSheetMetrics && (() => {
+        const sheetMedia = inspectionMediaBySheet[activeSheet.id] ?? {};
+        const sheetMediaKeys = Object.keys(sheetMedia)
+          .map((k) => Number(k))
+          .sort((a, b) => a - b);
+        const currentMedia =
+          sheetMedia[activeReviewImgIdx] ??
+          (sheetMediaKeys.length > 0 ? sheetMedia[sheetMediaKeys[0]] : undefined);
+        const activeRecordsForCopy = draftRecords.filter(
+          (r) => !r.mergedIntoId && !r.ignored
+        );
+        const selectedRecordsForCopy = draftRecords.filter(
+          (r) => !r.mergedIntoId && !r.ignored && selectedIds.has(r.id)
+        );
+
+        return (
         <div className="space-y-3.5">
+          {/* Shared Area & PBO datalists for fast field auto-completion */}
+          <datalist id="navio-scan-areas-list">
+            {areas.map((a) => (
+              <option key={a.id} value={a.code} />
+            ))}
+            {neighborhoods.map((n) => (
+              <option key={n.id} value={n.name} />
+            ))}
+          </datalist>
+          <datalist id="navio-scan-pbos-list">
+            {pbos.map((p) => (
+              <option key={p.id} value={p.number} />
+            ))}
+          </datalist>
+
           {/* Sheet Summary & Archive Lifecycle Card */}
           <div className="card p-4 space-y-3">
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start justify-between gap-2 flex-wrap">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-sm font-extrabold text-gray-100">
@@ -822,6 +1384,17 @@ export function ScanPage({
                 <p className="text-[11px] text-gray-500 tabular-nums mt-0.5">
                   {tr('تاريخ الاستيراد:', 'Importée le :')} {formatDateTime(activeSheet.createdAt, lang)}
                 </p>
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('ai')}
+                  className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-navy-900 border border-navy-600/70 text-cyan-300 hover:border-cyan-500/40 inline-flex items-center gap-1"
+                >
+                  <RefreshCw size={12} />
+                  <span>{tr('NAVIO AI SCAN / إعادة التحليل', 'NAVIO AI SCAN')}</span>
+                </button>
               </div>
             </div>
 
@@ -845,6 +1418,55 @@ export function ScanPage({
                 <p className="text-[10px] text-gray-400">{tr('قيد المراجعة', 'À revoir')}</p>
               </div>
             </div>
+
+            {/* Table & JSON Copy Actions */}
+            {activeRecordsForCopy.length > 0 && (
+              <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopyReviewTable(
+                      selectedRecordsForCopy,
+                      tr('الصفوف المحددة', 'lignes sélectionnées')
+                    )
+                  }
+                  disabled={selectedRecordsForCopy.length === 0}
+                  className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-navy-900/80 border border-navy-600/70 text-gray-200 hover:border-cyan-500/40 disabled:opacity-40 inline-flex items-center gap-1"
+                >
+                  <Copy size={12} className="text-cyan-400" />
+                  <span>
+                    {tr('نسخ المحدد كجدول', 'Copier sélection')} ({selectedRecordsForCopy.length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopyReviewTable(
+                      activeRecordsForCopy,
+                      tr('الجدول كاملاً', 'tableau complet')
+                    )
+                  }
+                  className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-navy-900/80 border border-navy-600/70 text-gray-200 hover:border-cyan-500/40 inline-flex items-center gap-1"
+                >
+                  <FileSpreadsheet size={12} className="text-cyan-400" />
+                  <span>{tr('نسخ كل السجلات كجدول', 'Copier tout le tableau')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopyReviewJson(
+                      selectedRecordsForCopy.length > 0
+                        ? selectedRecordsForCopy
+                        : activeRecordsForCopy
+                    )
+                  }
+                  className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-navy-900/80 border border-navy-600/70 text-cyan-300 hover:border-cyan-500/40 inline-flex items-center gap-1"
+                >
+                  <FileJson size={12} />
+                  <span>Copy JSON</span>
+                </button>
+              </div>
+            )}
 
             {activeSheetMetrics.linkedFaults.length > 0 && (
               <div className="bg-cyan-500/[0.06] border border-cyan-500/25 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
@@ -892,6 +1514,57 @@ export function ScanPage({
               </div>
             )}
           </div>
+
+          {/* Session Source Image Inspector (when imported from IMAGE SCAN) */}
+          {currentMedia && (
+            <div ref={inspectorCardRef} className="card p-3.5 space-y-2.5 border-cyan-500/30">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-extrabold text-cyan-300 inline-flex items-center gap-1.5">
+                  <ImageIcon size={14} />
+                  {tr('فحص الصورة الأصلية وتحديد مواضع الحقول', 'Inspection de l’image source')}
+                </span>
+                {sheetMediaKeys.length > 1 && (
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {sheetMediaKeys.map((imgIdx) => (
+                      <button
+                        key={imgIdx}
+                        type="button"
+                        onClick={() => setActiveReviewImgIdx(imgIdx)}
+                        className={`text-[11px] font-bold px-2 py-1 rounded-lg border ${
+                          activeReviewImgIdx === imgIdx
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : 'bg-navy-900 border-navy-600 text-gray-400'
+                        }`}
+                      >
+                        {tr(`صورة ${imgIdx + 1}`, `Image ${imgIdx + 1}`)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <ScanImageInspector
+                imageUrl={currentMedia.url}
+                imageName={currentMedia.name}
+                highlightBox={
+                  reviewHighlight && reviewHighlight.imageIndex === activeReviewImgIdx
+                    ? reviewHighlight.bbox
+                    : undefined
+                }
+                highlightLabel={
+                  reviewHighlight && reviewHighlight.imageIndex === activeReviewImgIdx
+                    ? reviewHighlight.label
+                    : undefined
+                }
+                highlightStatus={
+                  reviewHighlight && reviewHighlight.imageIndex === activeReviewImgIdx
+                    ? reviewHighlight.status
+                    : undefined
+                }
+                onClearHighlight={() => setReviewHighlight(null)}
+              />
+            </div>
+          )}
 
           {reviewBanner && (
             <div
@@ -1057,6 +1730,71 @@ export function ScanPage({
                   )
                 : [];
 
+              const matchedArea = rec.areaId
+                ? areas.find((a) => a.id === rec.areaId)
+                : matchAreaRecord(rec.areaCode);
+              const matchedPbo = rec.pboId
+                ? pbos.find((p) => p.id === rec.pboId)
+                : matchPboRecord(rec.pboNumber, matchedArea?.id);
+
+              const renderFieldHeader = (
+                field: ScanSemanticFieldKey,
+                label: string,
+                copyVal?: string
+              ) => {
+                const meta = rec.fieldMeta?.[field];
+                const hasRegion = Boolean(meta?.bbox && currentMedia);
+                return (
+                  <div className="flex items-center justify-between gap-1.5 mb-1 flex-wrap">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="label !mb-0">{label}</span>
+                      {meta && <FieldStatusTag status={meta.status} />}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {hasRegion && (
+                        <button
+                          type="button"
+                          onClick={() => inspectRecordField(rec, field, label)}
+                          className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-navy-900 border border-navy-600/60 text-cyan-300 hover:border-cyan-400/50 inline-flex items-center gap-1"
+                        >
+                          <Eye size={10} />
+                          <span>{tr('في الصورة', 'Image')}</span>
+                        </button>
+                      )}
+                      {copyVal && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await copyTextToClipboard(copyVal, lang);
+                            setReviewBanner({
+                              type: res.ok ? 'success' : 'error',
+                              text: res.ok
+                                ? tr(`تم نسخ «${label}»`, `« ${label} » copié`)
+                                : res.error || tr('تعذر النسخ', 'Copie échouée'),
+                            });
+                          }}
+                          className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-navy-900 border border-navy-600/60 text-gray-300 hover:text-cyan-300 inline-flex items-center gap-1"
+                          aria-label={tr(`نسخ ${label}`, `Copier ${label}`)}
+                        >
+                          <Copy size={10} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              };
+
+              const renderOriginalHint = (field: ScanSemanticFieldKey, curVal: string) => {
+                const orig = rec.fieldMeta?.[field]?.originalText?.trim();
+                if (!orig || orig === curVal.trim()) return null;
+                return (
+                  <p className="text-[10px] text-gray-400 mt-0.5 truncate">
+                    {tr('القيمة الأصلية قبل التعديل:', 'Valeur brute extraite :')}{' '}
+                    <span dir="auto">{orig}</span>
+                  </p>
+                );
+              };
+
               return (
                 <div
                   key={rec.id}
@@ -1072,7 +1810,7 @@ export function ScanPage({
                 >
                   {/* Record Top Bar */}
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       {!locked && !isIgnored && (
                         <button
                           type="button"
@@ -1097,6 +1835,11 @@ export function ScanPage({
                       <span className="text-xs font-extrabold text-gray-200">
                         {tr(`سجل #${idx + 1}`, `Fiche #${idx + 1}`)}
                       </span>
+                      {typeof rec.ocrConfidence === 'number' && (
+                        <span className="text-[10px] text-gray-400 tabular-nums">
+                          · {rec.ocrConfidence}%
+                        </span>
+                      )}
                       {isDuplicateInSheet && !isApproved && !isIgnored && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300">
                           {tr('ثابت مكرر', 'Fixe en doublon')}
@@ -1105,6 +1848,23 @@ export function ScanPage({
                     </div>
 
                     <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await copyTextToClipboard(formatRecordRowTsv(rec), lang);
+                          setReviewBanner({
+                            type: res.ok ? 'success' : 'error',
+                            text: res.ok
+                              ? tr(`تم نسخ سجل #${idx + 1} كاملاً`, `Fiche #${idx + 1} copiée`)
+                              : res.error || tr('تعذر النسخ', 'Copie échouée'),
+                          });
+                        }}
+                        className="text-[10px] font-bold px-2 py-1 rounded-md bg-navy-900 border border-navy-600/60 text-gray-300 hover:border-cyan-500/40 inline-flex items-center gap-1"
+                      >
+                        <Copy size={11} className="text-cyan-400" />
+                        <span>{tr('نسخ الصف', 'Copier')}</span>
+                      </button>
+
                       {isApproved ? (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
                           {tr('معتمد كعطل', 'Validée')}
@@ -1134,7 +1894,12 @@ export function ScanPage({
                         onClick={() =>
                           updateDraftRecord(
                             rec.id,
-                            (cur) => ({ ...cur, date: today(), incompleteDate: false }),
+                            (cur) => ({
+                              ...cur,
+                              date: today(),
+                              incompleteDate: false,
+                              fieldMeta: withEditedFieldMeta(cur, 'date'),
+                            }),
                             true
                           )
                         }
@@ -1145,44 +1910,139 @@ export function ScanPage({
                     </div>
                   )}
 
-                  {existingOnLine.length > 0 && (
-                    <div className="flex items-center justify-between gap-2 bg-sky-500/10 border border-sky-500/30 rounded-xl px-3 py-2">
-                      <span className="text-[11px] text-sky-200">
-                        {tr(
-                          `يوجد ${existingOnLine.length} عطل مسجل مسبقاً في NAVIO لهذا الثابت`,
-                          `${existingOnLine.length} dérangement(s) déjà enregistré(s) pour ce fixe`
+                  {existingOnLine.length > 0 && (() => {
+                    const primaryExisting =
+                      existingOnLine.find((f) => f.status !== 'completed') ??
+                      [...existingOnLine].sort((a, b) => b.date - a.date)[0];
+                    const mergePlan = planExistingFaultMerge(
+                      primaryExisting,
+                      rec.name,
+                      rec.address,
+                      normalizeMobilesList(rec.mobiles)
+                    );
+                    return (
+                      <div className="bg-sky-500/10 border border-sky-500/35 rounded-xl p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11px] font-extrabold text-sky-200 inline-flex items-center gap-1.5">
+                            <GitMerge size={13} className="text-sky-300" />
+                            {tr(
+                              `الهاتف الثابت مسجل مسبقاً في NAVIO (${existingOnLine.length})`,
+                              `Fixe déjà enregistré dans NAVIO (${existingOnLine.length})`
+                            )}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <FaultStatusBadge status={primaryExisting.status} />
+                            {onOpenFaults && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenFaults({ landline: normLandline })}
+                                className="text-[11px] font-bold text-cyan-300 hover:text-cyan-200 shrink-0"
+                              >
+                                {tr('عرض', 'Voir')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="text-[11px] text-gray-300 space-y-0.5">
+                          <p>
+                            {tr('المشترك الحالي:', 'Abonné existant :')}{' '}
+                            <span className="font-bold text-gray-100">{primaryExisting.customerName}</span>
+                          </p>
+                          {primaryExisting.address && (
+                            <p className="text-gray-400">
+                              {tr('العنوان الحالي:', 'Adresse actuelle :')} {primaryExisting.address}
+                            </p>
+                          )}
+                          <p dir="ltr" className="text-gray-300 tabular-nums rtl:text-right ltr:text-left">
+                            {tr('أرقام الجوال الحالية:', 'Mobiles actuels :')}{' '}
+                            {mergePlan.existingMobiles.length > 0
+                              ? mergePlan.existingMobiles.join(' · ')
+                              : tr('لا يوجد', 'Aucun')}
+                          </p>
+                          {mergePlan.missingMobiles.length > 0 ? (
+                            <p dir="ltr" className="text-emerald-300 font-bold tabular-nums rtl:text-right ltr:text-left">
+                              {tr('أرقام جديدة مفقودة ستُضاف فقط:', 'Nouveaux mobiles à ajouter uniquement :')}{' '}
+                              {mergePlan.missingMobiles.join(' · ')}
+                            </p>
+                          ) : (
+                            <p className="text-emerald-300">
+                              {tr(
+                                'جميع أرقام الجوال في السجل موجودة مسبقاً على هذا الخط.',
+                                'Tous les mobiles sont déjà présents sur cette fiche.'
+                              )}
+                            </p>
+                          )}
+                        </div>
+
+                        {(mergePlan.nameDiffers || mergePlan.addressDiffers) && (
+                          <div className="bg-amber-500/15 border border-amber-500/40 rounded-lg px-2.5 py-2 text-[11px] text-amber-200">
+                            {tr(
+                              'تنبيه: الاسم أو العنوان يختلف عن السجل الموجود في NAVIO — لن يتم استبدالهما تلقائياً حفاظاً على بياناتك.',
+                              'Attention : le nom ou l’adresse diffère du dossier existant — ils ne seront pas écrasés automatiquement.'
+                            )}
+                          </div>
                         )}
-                      </span>
-                      {onOpenFaults && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenFaults({ landline: normLandline })}
-                          className="text-[11px] font-bold text-cyan-300 hover:text-cyan-200 shrink-0"
-                        >
-                          {tr('عرض', 'Voir')}
-                        </button>
-                      )}
-                    </div>
-                  )}
+
+                        {!locked && !isIgnored && (
+                          <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                handleMergeRecordIntoExistingFault(rec, primaryExisting)
+                              }
+                              className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-400/50 text-sky-100 hover:bg-sky-500/30 inline-flex items-center gap-1"
+                            >
+                              <GitMerge size={12} />
+                              <span>
+                                {mergePlan.missingMobiles.length > 0
+                                  ? tr(
+                                      `إضافة (${mergePlan.missingMobiles.length}) جوال للعطل الموجود`,
+                                      `Ajouter ${mergePlan.missingMobiles.length} mobile(s) manquant(s)`
+                                    )
+                                  : tr('ربط بالعطل الموجود بدون تكرار', 'Lier sans doublon')}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleCreateSeparateFaultForRecord(rec)}
+                              className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-navy-900 border border-navy-600 text-gray-300 hover:border-cyan-500/40"
+                            >
+                              {tr('إنشاء عطل جديد منفصل', 'Créer un nouveau dérangement')}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Editable Core Fields */}
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="label">{tr('تاريخ العطل', 'Date de signalisation')}</label>
+                      {renderFieldHeader('date', tr('تاريخ العطل', 'Date'), rec.date)}
                       <input
                         type="date"
                         disabled={locked}
                         value={rec.date}
+                        onFocus={() =>
+                          rec.fieldMeta?.date?.bbox &&
+                          inspectRecordField(rec, 'date', tr('التاريخ', 'Date'))
+                        }
                         onChange={(e) =>
                           updateDraftRecord(rec.id, (cur) => ({
                             ...cur,
                             date: e.target.value,
                             incompleteDate: !e.target.value,
+                            fieldMeta: withEditedFieldMeta(cur, 'date'),
                           }))
                         }
                         onBlur={handleBlurSave}
                         className="input text-xs"
                       />
+                      {renderOriginalHint('date', rec.date)}
                     </div>
                     <div>
                       <label className="label">{tr('الساعة (اختياري)', 'Heure (optionnel)')}</label>
@@ -1203,35 +2063,63 @@ export function ScanPage({
                   </div>
 
                   <div>
-                    <label className="label">
-                      {tr('رقم الهاتف الثابت * (9 أرقام مع الصفر الأول)', 'Téléphone fixe * (9 chiffres avec 0 initial)')}
-                    </label>
-                    <input
-                      type="tel"
-                      dir="ltr"
-                      disabled={locked}
-                      value={rec.landline}
-                      onChange={(e) =>
-                        updateDraftRecord(rec.id, (cur) => ({
-                          ...cur,
-                          landline: e.target.value,
-                        }))
-                      }
-                      onBlur={() => {
-                        setDraftRecords((prev) => {
-                          const next = prev.map((cur) =>
-                            cur.id === rec.id
-                              ? { ...cur, landline: normalizeLandline(cur.landline) }
-                              : cur
+                    {renderFieldHeader(
+                      'landline',
+                      tr('رقم الهاتف الثابت * (9 أرقام مع الصفر الأول)', 'Téléphone fixe * (9 chiffres)'),
+                      rec.landline
+                    )}
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="tel"
+                        dir="ltr"
+                        disabled={locked}
+                        value={rec.landline}
+                        onFocus={() =>
+                          rec.fieldMeta?.landline?.bbox &&
+                          inspectRecordField(rec, 'landline', tr('الثابت', 'Fixe'))
+                        }
+                        onChange={(e) =>
+                          updateDraftRecord(rec.id, (cur) => ({
+                            ...cur,
+                            landline: e.target.value,
+                            fieldMeta: withEditedFieldMeta(cur, 'landline'),
+                          }))
+                        }
+                        onBlur={() => {
+                          updateDraftRecord(
+                            rec.id,
+                            (cur) => ({
+                              ...cur,
+                              landline: normalizeLandline(cur.landline),
+                            }),
+                            true
                           );
-                          if (activeSheet) void persistRecords(activeSheet, next);
-                          return next;
-                        });
-                      }}
-                      className={`input text-xs tabular-nums rtl:text-right ltr:text-left ${
-                        !landlineOk && !isIgnored ? 'border-red-500/50' : ''
-                      }`}
-                    />
+                        }}
+                        className={`input flex-1 text-xs tabular-nums rtl:text-right ltr:text-left ${
+                          !landlineOk && !isIgnored ? 'border-red-500/50' : ''
+                        }`}
+                      />
+                      {!locked && rec.fieldMeta?.landline?.status === 'reconstructed' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateDraftRecord(
+                              rec.id,
+                              (cur) => ({
+                                ...cur,
+                                fieldMeta: withEditedFieldMeta(cur, 'landline'),
+                              }),
+                              true
+                            )
+                          }
+                          className="text-[11px] font-bold px-2.5 py-2 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 hover:bg-amber-500/30 inline-flex items-center gap-1 shrink-0"
+                        >
+                          <Sparkles size={12} />
+                          <span>{tr('تأكيد 0', 'Confirmer 0')}</span>
+                        </button>
+                      )}
+                    </div>
+                    {renderOriginalHint('landline', rec.landline)}
                     {!landlineOk && !isIgnored && (
                       <p className="text-[10px] text-red-400 mt-1">
                         {tr(
@@ -1243,61 +2131,202 @@ export function ScanPage({
                   </div>
 
                   <div>
-                    <label className="label">{tr('اسم صاحب الخط', "Nom de l'abonné")}</label>
+                    {renderFieldHeader('name', tr('اسم صاحب الخط', "Nom de l'abonné"), rec.name)}
                     <input
                       type="text"
                       disabled={locked}
                       value={rec.name}
+                      onFocus={() =>
+                        rec.fieldMeta?.name?.bbox &&
+                        inspectRecordField(rec, 'name', tr('اسم المشترك', 'Abonné'))
+                      }
                       onChange={(e) =>
                         updateDraftRecord(rec.id, (cur) => ({
                           ...cur,
                           name: e.target.value,
+                          fieldMeta: withEditedFieldMeta(cur, 'name'),
                         }))
                       }
                       onBlur={handleBlurSave}
-                      className="input text-xs"
+                      className={`input text-xs ${
+                        rec.fieldMeta?.name?.status === 'ambiguous' ? 'border-amber-500/50' : ''
+                      }`}
                     />
+                    {renderOriginalHint('name', rec.name)}
+                    {!rec.name.trim() && !isIgnored && (
+                      <p className="text-[10px] text-amber-300 mt-0.5">
+                        {tr(
+                          'تنبيه: اسم المشترك فارغ (سيُستخدم رقم الثابت مؤقتاً إن بقي فارغاً).',
+                          "Nom vide (le numéro fixe sera utilisé si laissé vide)."
+                        )}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Semantic Zone & PBO Row */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      {renderFieldHeader(
+                        'area',
+                        tr('الحي / المنطقة', 'Zone / Quartier'),
+                        rec.areaCode ?? ''
+                      )}
+                      <input
+                        type="text"
+                        list="navio-scan-areas-list"
+                        disabled={locked}
+                        value={rec.areaCode ?? ''}
+                        onFocus={() =>
+                          rec.fieldMeta?.area?.bbox &&
+                          inspectRecordField(rec, 'area', tr('الحي / المنطقة', 'Zone'))
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const matched = matchAreaRecord(val);
+                          updateDraftRecord(rec.id, (cur) => ({
+                            ...cur,
+                            areaCode: val,
+                            areaId: matched?.id,
+                            fieldMeta: withEditedFieldMeta(cur, 'area'),
+                          }));
+                        }}
+                        onBlur={handleBlurSave}
+                        placeholder={tr('رمز Zone أو الحي', 'Code zone')}
+                        className="input text-xs"
+                      />
+                      {rec.areaCode?.trim() && (
+                        <p className="text-[10px] mt-0.5 text-gray-400 inline-flex items-center gap-1">
+                          <MapPin size={10} className={matchedArea ? 'text-emerald-400' : 'text-amber-300'} />
+                          {matchedArea
+                            ? tr(`مطابق لـ Zone ${matchedArea.code}`, `Zone ${matchedArea.code} liée`)
+                            : tr('غير مسجل في Areas بعد', 'Non référencé dans Zones')}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      {renderFieldHeader('pbo', 'PBO', rec.pboNumber ?? '')}
+                      <input
+                        type="text"
+                        dir="ltr"
+                        list="navio-scan-pbos-list"
+                        disabled={locked}
+                        value={rec.pboNumber ?? ''}
+                        onFocus={() =>
+                          rec.fieldMeta?.pbo?.bbox &&
+                          inspectRecordField(rec, 'pbo', 'PBO')
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const matched = matchPboRecord(val, matchedArea?.id);
+                          updateDraftRecord(rec.id, (cur) => ({
+                            ...cur,
+                            pboNumber: val,
+                            pboId: matched?.id,
+                            fieldMeta: withEditedFieldMeta(cur, 'pbo'),
+                          }));
+                        }}
+                        onBlur={handleBlurSave}
+                        placeholder="PBO..."
+                        className="input text-xs"
+                      />
+                      {rec.pboNumber?.trim() && (
+                        <p className="text-[10px] mt-0.5 text-gray-400">
+                          {matchedPbo
+                            ? tr(`مطابق لـ ${matchedPbo.number}`, `Lié à ${matchedPbo.number}`)
+                            : tr('مرجع PBO غير موجود في القاعدة', 'PBO non enregistré')}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   <div>
-                    <label className="label">{tr('العنوان (اختياري — يُنقل حرفياً)', 'Adresse (optionnel — copiée littéralement)')}</label>
+                    {renderFieldHeader(
+                      'address',
+                      tr('العنوان (حرفياً)', 'Adresse'),
+                      rec.address
+                    )}
                     <input
                       type="text"
                       disabled={locked}
                       value={rec.address}
+                      onFocus={() =>
+                        rec.fieldMeta?.address?.bbox &&
+                        inspectRecordField(rec, 'address', tr('العنوان', 'Adresse'))
+                      }
                       onChange={(e) =>
                         updateDraftRecord(rec.id, (cur) => ({
                           ...cur,
                           address: e.target.value,
+                          fieldMeta: withEditedFieldMeta(cur, 'address'),
                         }))
                       }
                       onBlur={handleBlurSave}
                       placeholder={tr('بدون عنوان', 'Sans adresse')}
                       className="input text-xs"
                     />
+                    {renderOriginalHint('address', rec.address)}
                   </div>
 
                   {/* Multiple Mobiles Support */}
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="label !mb-0">
-                        {tr('أرقام الهاتف المحمول', 'Mobiles')} ({rec.mobiles.length})
-                      </label>
-                      {!locked && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateDraftRecord(rec.id, (cur) => ({
-                              ...cur,
-                              mobiles: [...cur.mobiles, ''],
-                            }))
-                          }
-                          className="text-[11px] font-bold text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
-                        >
-                          <Plus size={12} />
-                          <span>{tr('إضافة جوال', 'Ajouter mobile')}</span>
-                        </button>
-                      )}
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        <label className="label !mb-0">
+                          {tr('أرقام الهاتف المحمول', 'Mobiles')} ({rec.mobiles.length})
+                        </label>
+                        {rec.fieldMeta?.mobiles && (
+                          <FieldStatusTag status={rec.fieldMeta.mobiles.status} />
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {rec.fieldMeta?.mobiles?.bbox && currentMedia && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              inspectRecordField(rec, 'mobiles', tr('الجوال', 'Mobiles'))
+                            }
+                            className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-navy-900 border border-navy-600/60 text-cyan-300 hover:border-cyan-400/50 inline-flex items-center gap-1"
+                          >
+                            <Eye size={10} />
+                            <span>{tr('في الصورة', 'Image')}</span>
+                          </button>
+                        )}
+                        {!locked && rec.fieldMeta?.mobiles?.status === 'reconstructed' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateDraftRecord(
+                                rec.id,
+                                (cur) => ({
+                                  ...cur,
+                                  fieldMeta: withEditedFieldMeta(cur, 'mobiles'),
+                                }),
+                                true
+                              )
+                            }
+                            className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 inline-flex items-center gap-1"
+                          >
+                            <Sparkles size={10} />
+                            <span>{tr('تأكيد 0', 'Confirmer 0')}</span>
+                          </button>
+                        )}
+                        {!locked && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateDraftRecord(rec.id, (cur) => ({
+                                ...cur,
+                                mobiles: [...cur.mobiles, ''],
+                              }))
+                            }
+                            className="text-[11px] font-bold text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
+                          >
+                            <Plus size={12} />
+                            <span>{tr('إضافة جوال', 'Ajouter mobile')}</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {rec.mobiles.length === 0 ? (
@@ -1317,25 +2346,32 @@ export function ScanPage({
                                   dir="ltr"
                                   disabled={locked}
                                   value={mob}
+                                  onFocus={() =>
+                                    rec.fieldMeta?.mobiles?.bbox &&
+                                    inspectRecordField(rec, 'mobiles', tr('الجوال', 'Mobiles'))
+                                  }
                                   onChange={(e) =>
                                     updateDraftRecord(rec.id, (cur) => {
                                       const nextMobiles = [...cur.mobiles];
                                       nextMobiles[mIdx] = e.target.value;
-                                      return { ...cur, mobiles: nextMobiles };
+                                      return {
+                                        ...cur,
+                                        mobiles: nextMobiles,
+                                        fieldMeta: withEditedFieldMeta(cur, 'mobiles'),
+                                      };
                                     })
                                   }
                                   onBlur={() => {
-                                    setDraftRecords((prev) => {
-                                      const next = prev.map((cur) => {
-                                        if (cur.id !== rec.id) return cur;
-                                        const nextMobiles = cur.mobiles
+                                    updateDraftRecord(
+                                      rec.id,
+                                      (cur) => ({
+                                        ...cur,
+                                        mobiles: cur.mobiles
                                           .map((x) => normalizeMobile(x))
-                                          .filter(Boolean);
-                                        return { ...cur, mobiles: nextMobiles };
-                                      });
-                                      if (activeSheet) void persistRecords(activeSheet, next);
-                                      return next;
-                                    });
+                                          .filter(Boolean),
+                                      }),
+                                      true
+                                    );
                                   }}
                                   placeholder="06XXXXXXXX"
                                   className={`input flex-1 text-xs tabular-nums rtl:text-right ltr:text-left ${
@@ -1354,6 +2390,7 @@ export function ScanPage({
                                         (cur) => ({
                                           ...cur,
                                           mobiles: cur.mobiles.filter((_, i) => i !== mIdx),
+                                          fieldMeta: withEditedFieldMeta(cur, 'mobiles'),
                                         }),
                                         true
                                       )
@@ -1378,7 +2415,38 @@ export function ScanPage({
                         })}
                       </div>
                     )}
+                    {renderOriginalHint('mobiles', rec.mobiles.join(' / '))}
                   </div>
+
+                  {/* Additional Notes (if present or editable) */}
+                  {(Boolean(rec.notes) || Boolean(rec.fieldMeta) || !locked) && (
+                    <div>
+                      {renderFieldHeader(
+                        'notes',
+                        tr('ملاحظات إضافية (اختياري)', 'Notes additionnelles'),
+                        rec.notes ?? ''
+                      )}
+                      <input
+                        type="text"
+                        disabled={locked}
+                        value={rec.notes ?? ''}
+                        onFocus={() =>
+                          rec.fieldMeta?.notes?.bbox &&
+                          inspectRecordField(rec, 'notes', tr('ملاحظات', 'Notes'))
+                        }
+                        onChange={(e) =>
+                          updateDraftRecord(rec.id, (cur) => ({
+                            ...cur,
+                            notes: e.target.value,
+                            fieldMeta: withEditedFieldMeta(cur, 'notes'),
+                          }))
+                        }
+                        onBlur={handleBlurSave}
+                        placeholder={tr('أي ملاحظات مستخرجة من الورقة...', 'Notes éventuelles...')}
+                        className="input text-xs"
+                      />
+                    </div>
+                  )}
 
                   {/* Linked Approved Fault OR Ignore Toggle */}
                   {isApproved ? (
@@ -1462,7 +2530,8 @@ export function ScanPage({
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Linked Fault & Line History Modals */}
       {selectedFault && (

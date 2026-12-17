@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, RotateCcw, SlidersHorizontal, CalendarDays, ArrowUpDown, X } from 'lucide-react';
 import {
@@ -41,6 +41,8 @@ export function SearchSettingsSheet({ open, options, onApply, onClose }: SearchS
   const { lang, t, tr } = useLanguage();
   const [draft, setDraft] = useState<SearchUiOptions>(options);
   const [viewport, setViewport] = useState<{ top: number; height: number } | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (open) setDraft(options);
@@ -63,7 +65,7 @@ export function SearchSettingsSheet({ open, options, onApply, onClose }: SearchS
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
 
     updateViewport();
@@ -80,7 +82,7 @@ export function SearchSettingsSheet({ open, options, onApply, onClose }: SearchS
       window.removeEventListener('resize', updateViewport);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -261,7 +263,7 @@ export function SearchSettingsSheet({ open, options, onApply, onClose }: SearchS
                   >
                     <span className="text-sm font-bold">{getSortLabel(key, lang)}</span>
                     <span
-                      className={`w-4.5 h-4.5 rounded-full border-[4px] transition-colors ${
+                      className={`w-[18px] h-[18px] shrink-0 rounded-full border-[4px] transition-colors ${
                         active ? 'border-cyan-400 bg-cyan-500/30' : 'border-navy-600 bg-navy-800'
                       }`}
                     />

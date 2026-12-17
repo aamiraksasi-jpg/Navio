@@ -1,0 +1,6 @@
+{
+  "name": "NAVIO",
+  "description": "NAVIO - FTTH Field Assistant | مساعد فني الألياف الضوئية",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

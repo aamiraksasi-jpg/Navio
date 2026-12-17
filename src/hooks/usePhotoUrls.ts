@@ -14,9 +14,19 @@ export function usePhotoUrls(photos: Photo[]): string[] {
       setUrls((prev) => (prev.length === 0 ? prev : []));
       return;
     }
-    const next = photos.map((p) => URL.createObjectURL(p.blob));
+    const created: string[] = [];
+    const next = photos.map((p) => {
+      if (!(p?.blob instanceof Blob) || p.blob.size === 0) return '';
+      try {
+        const url = URL.createObjectURL(p.blob);
+        created.push(url);
+        return url;
+      } catch {
+        return '';
+      }
+    });
     setUrls(next);
-    return () => next.forEach((u) => URL.revokeObjectURL(u));
+    return () => created.forEach((u) => URL.revokeObjectURL(u));
   }, [photos]);
 
   return urls;

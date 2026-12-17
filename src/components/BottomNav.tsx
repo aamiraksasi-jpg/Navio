@@ -16,9 +16,10 @@ export const NAV_ITEMS: { id: PageId; labelAr: string; labelFr: string; icon: Lu
 interface BottomNavProps {
   active: PageId;
   onChange: (page: PageId) => void;
+  backupReminderDue?: boolean;
 }
 
-export function BottomNav({ active, onChange }: BottomNavProps) {
+export function BottomNav({ active, onChange, backupReminderDue = false }: BottomNavProps) {
   const { lang, tr } = useLanguage();
 
   return (
@@ -26,6 +27,7 @@ export function BottomNav({ active, onChange }: BottomNavProps) {
       <div className="flex items-stretch">
         {NAV_ITEMS.map(({ id, labelAr, labelFr, icon: Icon }) => {
           const isActive = active === id;
+          const showBadge = id === 'backup' && backupReminderDue;
           return (
             <button
               key={id}
@@ -37,11 +39,19 @@ export function BottomNav({ active, onChange }: BottomNavProps) {
               {isActive && (
                 <span className="absolute top-0 h-[3px] w-8 rounded-full bg-cyan-400 shadow-glow" />
               )}
-              <Icon
-                size={21}
-                className={isActive ? 'text-cyan-400' : 'text-gray-500'}
-                strokeWidth={isActive ? 2.2 : 1.8}
-              />
+              <span className="relative inline-flex items-center justify-center">
+                <Icon
+                  size={21}
+                  className={isActive ? 'text-cyan-400' : 'text-gray-500'}
+                  strokeWidth={isActive ? 2.2 : 1.8}
+                />
+                {showBadge && (
+                  <span
+                    aria-label={tr('تذكير بالنسخ الاحتياطي', 'Rappel de sauvegarde')}
+                    className="absolute -top-0.5 -end-1 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-navy-850"
+                  />
+                )}
+              </span>
               <span
                 className={`navio-bottom-nav-label text-[10px] leading-none truncate max-w-full ${
                   isActive ? 'text-cyan-400 font-bold' : 'text-gray-500 font-semibold'

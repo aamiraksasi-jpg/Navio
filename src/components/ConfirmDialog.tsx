@@ -8,7 +8,8 @@ interface ConfirmDialogProps {
   title: string;
   message: string;
   confirmLabel?: string;
-  onConfirm: () => void;
+  hideConfirm?: boolean;
+  onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }
 
@@ -17,10 +18,12 @@ export function ConfirmDialog({
   title,
   message,
   confirmLabel,
+  hideConfirm = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
   const { t } = useLanguage();
+  const [busy, setBusy] = useState(false);
   const [viewport, setViewport] = useState<{
     top: number;
     left: number;
@@ -29,6 +32,10 @@ export function ConfirmDialog({
   } | null>(null);
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
+
+  useEffect(() => {
+    if (!open) setBusy(false);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -99,11 +106,26 @@ export function ConfirmDialog({
         <h3 className="text-base font-bold text-gray-100 mb-1.5">{title}</h3>
         <p className="text-sm text-gray-400 leading-relaxed mb-5">{message}</p>
         <div className="flex gap-2.5">
-          <button type="button" onClick={onConfirm} className="btn-danger flex-1">
-            {confirmLabel ?? t.common.delete}
-          </button>
-          <button type="button" onClick={onCancel} className="btn-ghost flex-1">
-            {t.common.cancel}
+          {!hideConfirm && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                if (busy) return;
+                setBusy(true);
+                try {
+                  await onConfirm();
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="btn-danger flex-1 disabled:opacity-50"
+            >
+              {confirmLabel ?? t.common.delete}
+            </button>
+          )}
+          <button type="button" disabled={busy} onClick={onCancel} className="btn-ghost flex-1">
+            {hideConfirm ? t.common.close : t.common.cancel}
           </button>
         </div>
       </div>

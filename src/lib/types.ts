@@ -125,6 +125,39 @@ export type Photo = {
 
 export type ScanSheetStatus = 'under_review' | 'in_followup' | 'completed' | 'archived';
 
+export type ScanFieldStatus =
+  | 'recognized'
+  | 'reconstructed'
+  | 'missing'
+  | 'ambiguous'
+  | 'corrected';
+
+export type ScanNormalizedBBox = {
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
+};
+
+export type ScanFieldMeta = {
+  status: ScanFieldStatus;
+  confidence?: number;
+  originalText?: string;
+  bbox?: ScanNormalizedBBox;
+  reason?: string;
+  sourceImageIndex?: number;
+};
+
+export type ScanSemanticFieldKey =
+  | 'date'
+  | 'landline'
+  | 'name'
+  | 'area'
+  | 'address'
+  | 'pbo'
+  | 'mobiles'
+  | 'notes';
+
 export type ScanRecord = {
   id: string;
   date: string; // YYYY-MM-DD or '' if incomplete
@@ -138,6 +171,17 @@ export type ScanRecord = {
   approvedAt?: number;
   ignored?: boolean;
   mergedIntoId?: string;
+  // Additive semantic & OCR inspection fields (optional for full backward compatibility)
+  areaCode?: string;
+  areaId?: string;
+  pboNumber?: string;
+  pboId?: string;
+  notes?: string;
+  sourceRowNumber?: number;
+  sourceImageIndex?: number;
+  ocrConfidence?: number;
+  rawOcrLine?: string;
+  fieldMeta?: Partial<Record<ScanSemanticFieldKey, ScanFieldMeta>>;
 };
 
 export type ScanSheet = {

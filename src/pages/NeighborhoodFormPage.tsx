@@ -32,6 +32,7 @@ export function NeighborhoodFormPage({ initial, onClose, onSaved }: Neighborhood
     photos: initial?.photos ?? [],
   });
   const [error, setError] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const set = (key: keyof FormState) => (value: string | Photo[]) =>
@@ -42,18 +43,26 @@ export function NeighborhoodFormPage({ initial, onClose, onSaved }: Neighborhood
       setError(tr('اسم الحي مطلوب', 'Le nom du quartier est requis'));
       return;
     }
+    setSaveError('');
     setSaving(true);
-    await saveNeighborhood({
-      ...form,
-      name: form.name.trim(),
-      pboInfo: form.pboInfo.trim(),
-      cableInfo: form.cableInfo.trim(),
-      commonFaults: form.commonFaults.trim(),
-      notes: form.notes.trim(),
-      ...(initial ? { id: initial.id, createdAt: initial.createdAt } : {}),
-    });
-    setSaving(false);
-    onSaved();
+    try {
+      await saveNeighborhood({
+        ...form,
+        name: form.name.trim(),
+        pboInfo: form.pboInfo.trim(),
+        cableInfo: form.cableInfo.trim(),
+        commonFaults: form.commonFaults.trim(),
+        notes: form.notes.trim(),
+        ...(initial ? { id: initial.id, createdAt: initial.createdAt } : {}),
+      });
+      onSaved();
+    } catch {
+      setSaveError(
+        tr('تعذر حفظ الملاحظة في التخزين المحلي.', 'Impossible d’enregistrer la fiche quartier.')
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -61,13 +70,16 @@ export function NeighborhoodFormPage({ initial, onClose, onSaved }: Neighborhood
       title={initial ? tr('تعديل بيانات الحي', 'Modifier le quartier') : tr('إضافة حي جديد', 'Nouveau quartier')}
       onClose={onClose}
       actions={
-        <>
-          <button type="button" onClick={submit} disabled={saving} className="btn-primary flex-1">
-            <Save size={16} />
-            {saving ? t.common.saving : t.common.save}
-          </button>
-          <button type="button" onClick={onClose} className="btn-ghost flex-1">{t.common.cancel}</button>
-        </>
+        <div className="w-full space-y-2">
+          {saveError && <p className="text-[11px] text-red-400 text-center">{saveError}</p>}
+          <div className="flex gap-2.5 w-full">
+            <button type="button" onClick={submit} disabled={saving} className="btn-primary flex-1">
+              <Save size={16} />
+              {saving ? t.common.saving : t.common.save}
+            </button>
+            <button type="button" onClick={onClose} className="btn-ghost flex-1">{t.common.cancel}</button>
+          </div>
+        </div>
       }
     >
       <div>

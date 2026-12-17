@@ -1,18 +1,46 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { DatabaseBackup, Download, Upload, ShieldCheck, TriangleAlert, Globe, Check } from 'lucide-react';
+import {
+  DatabaseBackup,
+  Download,
+  Upload,
+  ShieldCheck,
+  TriangleAlert,
+  Globe,
+  Check,
+  BellRing,
+  Clock,
+} from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
-import { exportBackup, restoreBackup } from '../lib/repo';
+import { restoreBackup } from '../lib/repo';
+import { exportAndDownloadBackup } from '../lib/backupExport';
+import {
+  BACKUP_INTERVAL_OPTIONS,
+  BACKUP_REMINDER_EVENT,
+  evaluateBackupReminder,
+  isWebNotificationSupported,
+  loadBackupReminderState,
+  requestBackupNotificationPermission,
+  snoozeBackupReminder,
+  updateBackupReminderSettings,
+  type BackupReminderIntervalDays,
+  type BackupReminderState,
+} from '../lib/backupReminder';
 import { PageHeader } from '../components/PageHeader';
 
-function download(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+function formatReminderDate(timestamp: number, lang: 'ar' | 'fr'): string {
+  try {
+    return new Intl.DateTimeFormat(lang === 'fr' ? 'fr-FR' : 'ar-u-nu-latn', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(timestamp));
+  } catch {
+    return new Date(timestamp).toLocaleString();
+  }
 }
 
 export function BackupPage({
@@ -36,16 +64,83 @@ export function BackupPage({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [confirmRestore, setConfirmRestore] = useState<File | null>(null);
+  const [reminderState, setReminderState] = useState<BackupReminderState>(() =>
+    loadBackupReminderState()
+  );
+  const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    const sync = () => setReminderState(loadBackupReminderState());
+    window.addEventListener(BACKUP_REMINDER_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(BACKUP_REMINDER_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  const totalRecords =
+    customers.length +
+    faults.length +
+    visits.length +
+    neighborhoods.length +
+    faultTypes.length +
+    areas.length +
+    pbos.length +
+    scanSheets.length;
+
+  const reminderEval = evaluateBackupReminder(reminderState, totalRecords);
+  const webNotifSupported = isWebNotificationSupported();
+
+  const handleToggleReminder = () => {
+    const next = updateBackupReminderSettings({ enabled: !reminderState.enabled });
+    setReminderState(next);
+  };
+
+  const handleIntervalChange = (intervalDays: BackupReminderIntervalDays) => {
+    const next = updateBackupReminderSettings({ intervalDays });
+    setReminderState(next);
+  };
+
+  const handleToggleSystemNotifications = async () => {
+    setNotifFeedback(null);
+    if (reminderState.systemNotificationsEnabled) {
+      setReminderState(updateBackupReminderSettings({ systemNotificationsEnabled: false }));
+      return;
+    }
+
+    const permission = await requestBackupNotificationPermission();
+    if (permission === 'granted') {
+      setReminderState(updateBackupReminderSettings({ systemNotificationsEnabled: true }));
+      setNotifFeedback(
+        tr(
+          'تم تفعيل إشعارات الجهاز التلقائية عند استحقاق النسخ الاحتياطي.',
+          'Notifications système activées pour les rappels de sauvegarde.'
+        )
+      );
+      return;
+    }
+
+    setReminderState(updateBackupReminderSettings({ systemNotificationsEnabled: false }));
+    setNotifFeedback(
+      permission === 'denied'
+        ? tr(
+            'تم رفض إذن الإشعارات في المتصفح/الجهاز. ستستمر التنبيهات بالظهور داخل التطبيق.',
+            'Permission de notification refusée. Les rappels resteront visibles dans l’application.'
+          )
+        : tr(
+            'إشعارات النظام غير متاحة في هذا المتصفح. ستعمل التذكيرات داخل التطبيق تلقائياً.',
+            'Notifications système indisponibles ici. Les rappels intégrés restent actifs.'
+          )
+    );
+  };
 
   const handleExport = async () => {
     setBusy(true);
     setMessage(null);
     try {
-      const blob = await exportBackup();
-      const d = new Date();
-      const pad = (n: number) => String(n).padStart(2, '0');
-      const name = `navio-backup-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
-      download(blob, name);
+      const { reminderState: nextReminder } = await exportAndDownloadBackup(totalRecords);
+      setReminderState(nextReminder);
       setMessage({
         type: 'success',
         text: tr(
@@ -90,16 +185,6 @@ export function BackupPage({
     setBusy(false);
     setConfirmRestore(null);
   };
-
-  const totalRecords =
-    customers.length +
-    faults.length +
-    visits.length +
-    neighborhoods.length +
-    faultTypes.length +
-    areas.length +
-    pbos.length +
-    scanSheets.length;
 
   return (
     <div className="animate-fade-up">
@@ -293,6 +378,184 @@ export function BackupPage({
           </p>
         </div>
       </button>
+
+      {/* Automatic Backup Reminders Card */}
+      <div className="card p-4 mb-4">
+        <div className="flex items-start justify-between gap-3 mb-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+              <BellRing size={19} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-gray-100">
+                {tr('التذكير التلقائي بالنسخ الاحتياطي', 'Rappels automatiques de sauvegarde')}
+              </p>
+              <p className="text-[11px] text-gray-400 mt-0.5 leading-snug">
+                {tr(
+                  'تنبيه دوري تلقائي لحفظ نسخة محلية من بياناتك',
+                  'Alerte périodique pour sauvegarder vos données locales'
+                )}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={reminderState.enabled}
+            aria-label={tr('تفعيل التذكير التلقائي', 'Activer les rappels automatiques')}
+            onClick={handleToggleReminder}
+            className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+              reminderState.enabled ? 'bg-cyan-500' : 'bg-navy-700 border border-navy-600'
+            }`}
+          >
+            <span
+              className={`absolute top-1 w-5 h-5 rounded-full bg-white shadow transition-all ${
+                reminderState.enabled ? 'end-1' : 'start-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Status Summary */}
+        <div className="rounded-xl bg-navy-900/70 border border-navy-700/60 p-3 space-y-1.5 text-[11px] mb-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-gray-400">{tr('آخر نسخة احتياطية', 'Dernière sauvegarde')}</span>
+            <span className="font-semibold text-gray-200 tabular-nums text-end">
+              {reminderState.lastBackupAt
+                ? formatReminderDate(reminderState.lastBackupAt, lang)
+                : tr('لم يتم التصدير بعد', 'Aucune enregistrée')}
+            </span>
+          </div>
+          {reminderState.lastBackupFilename && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-gray-500">{tr('الملف الأخير', 'Dernier fichier')}</span>
+              <span className="text-cyan-300/90 font-mono text-[10px] truncate max-w-[190px]" dir="ltr">
+                {reminderState.lastBackupFilename}
+              </span>
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-gray-400">{tr('حالة التذكير', 'Statut du rappel')}</span>
+            <span
+              className={`font-bold ${
+                !reminderState.enabled
+                  ? 'text-gray-500'
+                  : reminderEval.isDue
+                    ? 'text-amber-300'
+                    : reminderEval.reason === 'snoozed'
+                      ? 'text-cyan-300'
+                      : 'text-emerald-400'
+              }`}
+            >
+              {!reminderState.enabled
+                ? tr('متوقف', 'Désactivé')
+                : reminderEval.reason === 'no_data'
+                  ? tr('بانتظار وجود سجلات', 'En attente de données')
+                  : reminderEval.isDue
+                    ? tr('مستحق الآن', 'Sauvegarde due')
+                    : reminderEval.reason === 'snoozed' && reminderState.snoozedUntil
+                      ? tr(
+                          `مؤجل حتى ${formatReminderDate(reminderState.snoozedUntil, lang)}`,
+                          `Reporté jusqu’au ${formatReminderDate(reminderState.snoozedUntil, lang)}`
+                        )
+                      : reminderEval.nextDueAt
+                        ? tr(
+                            `القادم: ${formatReminderDate(reminderEval.nextDueAt, lang)}`,
+                            `Prochain : ${formatReminderDate(reminderEval.nextDueAt, lang)}`
+                          )
+                        : tr('محدّث', 'À jour')}
+            </span>
+          </div>
+        </div>
+
+        {/* Interval Selector */}
+        {reminderState.enabled && (
+          <>
+            <div className="mb-3">
+              <p className="text-[11px] font-semibold text-gray-400 mb-2">
+                {tr('تكرار التذكير كل:', 'Fréquence de rappel :')}
+              </p>
+              <div className="grid grid-cols-5 gap-1.5">
+                {BACKUP_INTERVAL_OPTIONS.map((days) => {
+                  const selected = reminderState.intervalDays === days;
+                  const label =
+                    days === 1
+                      ? tr('يوم', '1 j')
+                      : tr(`${days} أيام`, `${days} j`);
+                  return (
+                    <button
+                      key={days}
+                      type="button"
+                      onClick={() => handleIntervalChange(days)}
+                      aria-pressed={selected}
+                      className={`min-h-[36px] rounded-xl px-1.5 py-1.5 text-xs font-bold border transition-colors ${
+                        selected
+                          ? 'bg-cyan-500/15 border-cyan-400/70 text-cyan-300'
+                          : 'bg-navy-900/60 border-navy-600/60 text-gray-300 hover:border-cyan-500/35'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Quick Snooze Action when currently due */}
+            {reminderEval.isDue && (
+              <button
+                type="button"
+                onClick={() => setReminderState(snoozeBackupReminder(24))}
+                className="w-full mb-3 min-h-[38px] rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-200 text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-amber-500/15 transition-colors"
+              >
+                <Clock size={14} />
+                <span>{tr('تأجيل التذكير الحالي 24 ساعة', 'Reporter ce rappel de 24 heures')}</span>
+              </button>
+            )}
+
+            {/* Optional System / Browser Notification Toggle */}
+            {webNotifSupported && (
+              <div className="pt-3 border-t border-navy-700/60">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-gray-200">
+                      {tr('إشعارات النظام عند فتح التطبيق', 'Notifications système à l’ouverture')}
+                    </p>
+                    <p className="text-[10px] text-gray-500 mt-0.5 leading-snug">
+                      {tr(
+                        'إرسال إشعار محلي لمرة واحدة يومياً إذا تجاوزت الموعد المحدد',
+                        'Envoie une notification locale (max 1/jour) en cas de retard'
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={reminderState.systemNotificationsEnabled}
+                    aria-label={tr('تفعيل إشعارات النظام', 'Activer les notifications système')}
+                    onClick={() => void handleToggleSystemNotifications()}
+                    className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                      reminderState.systemNotificationsEnabled
+                        ? 'bg-emerald-500'
+                        : 'bg-navy-700 border border-navy-600'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
+                        reminderState.systemNotificationsEnabled ? 'end-0.5' : 'start-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+                {notifFeedback && (
+                  <p className="text-[11px] text-cyan-300/90 mt-2 leading-relaxed">{notifFeedback}</p>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
 
       <input
         ref={fileRef}

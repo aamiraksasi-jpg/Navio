@@ -1078,6 +1078,7 @@ export function AreasPage({
         <ConfirmDialog
           open={!!deletingArea}
           title={tr('حذف الحي', 'Supprimer la zone')}
+          hideConfirm={Boolean(deletingArea && deletingArea.pboCount > 0)}
           message={
             deletingArea && deletingArea.pboCount > 0
               ? tr(

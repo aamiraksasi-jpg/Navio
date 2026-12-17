@@ -5,9 +5,24 @@ import {
   getFaultPeriodClosureTs,
   type PeriodRange,
 } from './analytics';
+import {
+  isAndroidNativeApp,
+  isPdfMagicValid,
+  savePdfOnAndroidNative,
+} from './nativePdfSave';
 import { createRecordResolvers } from './smartSearch';
 import { getFaultResolutionInfo, type FaultOutcomeKind } from './timeTracking';
 import type { Area, Fault, Pbo } from './types';
+
+export interface PdfExportResult {
+  saved: boolean;
+  platform: 'android' | 'browser';
+  fileName: string;
+  location: string;
+  uri?: string;
+  bytesWritten: number;
+  method: string;
+}
 
 export interface FrenchPdfRow {
   faultId: string;
@@ -331,11 +346,11 @@ function drawCheckmarkVector(doc: jsPDF, x: number, y: number, color: [number, n
 }
 
 /**
- * Generates and downloads a real multi-page A4 landscape PDF in 100% French.
+ * Builds a real multi-page A4 landscape jsPDF document in 100% French.
  * Uses pure WinAnsi Helvetica for crisp French vector text, vector checkmark for ✓,
  * and high-DPI canvas strips strictly for cells containing non-Latin1/Arabic characters.
  */
-export function exportFrenchPdfReport(model: FrenchPdfReportModel): void {
+export function buildFrenchPdfDocument(model: FrenchPdfReportModel): jsPDF {
   const doc = new jsPDF({
     orientation: 'landscape',
     unit: 'pt',
@@ -591,7 +606,48 @@ export function exportFrenchPdfReport(model: FrenchPdfReportModel): void {
     doc.text(`Page ${p} / ${pageCount}`, pageW - marginX, pageH - 14, { align: 'right' });
   }
 
+  return doc;
+}
+
+/**
+ * Generates and saves a verified real PDF file:
+ * - On installed Android APK: writes real PDF bytes into the public Download folder via MediaStore.Downloads
+ *   and verifies the file before returning saved location + content URI.
+ * - On web browser: preserves direct browser Blob PDF download via jsPDF.
+ */
+export async function exportFrenchPdfReport(
+  model: FrenchPdfReportModel
+): Promise<PdfExportResult> {
+  const doc = buildFrenchPdfDocument(model);
+  const pdfBuffer = doc.output('arraybuffer');
+  const bytes = new Uint8Array(pdfBuffer);
+
+  if (!isPdfMagicValid(bytes)) {
+    throw new Error('INVALID_PDF_BYTES');
+  }
+
+  if (isAndroidNativeApp()) {
+    const saved = await savePdfOnAndroidNative(pdfBuffer, model.summary.filename);
+    return {
+      saved: true,
+      platform: 'android',
+      fileName: saved.fileName,
+      location: saved.location,
+      uri: saved.uri,
+      bytesWritten: saved.bytesWritten,
+      method: saved.method,
+    };
+  }
+
   doc.save(model.summary.filename);
+  return {
+    saved: true,
+    platform: 'browser',
+    fileName: model.summary.filename,
+    location: 'Téléchargements du navigateur',
+    bytesWritten: bytes.byteLength,
+    method: 'browser-blob-download',
+  };
 }
 
 function escapeHtml(value: unknown): string {
@@ -716,17 +772,33 @@ export function printFrenchPdfReport(model: FrenchPdfReportModel): boolean {
   iframe.setAttribute('aria-hidden', 'true');
   document.body.appendChild(iframe);
 
+  let removed = false;
   const cleanup = () => {
-    setTimeout(() => {
-      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-    }, 1500);
+    if (removed) return;
+    removed = true;
+    if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
   };
 
   iframe.onload = () => {
+    const win = iframe.contentWindow;
+    if (!win) {
+      cleanup();
+      return;
+    }
+    const timer = setTimeout(cleanup, 15000);
+    win.addEventListener(
+      'afterprint',
+      () => {
+        clearTimeout(timer);
+        cleanup();
+      },
+      { once: true }
+    );
     try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } finally {
+      win.focus();
+      win.print();
+    } catch {
+      clearTimeout(timer);
       cleanup();
     }
   };

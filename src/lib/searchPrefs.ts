@@ -44,7 +44,11 @@ export interface SearchUiOptions {
   sort: SortKey;
 }
 
-const todayStr = () => new Date().toISOString().slice(0, 10);
+const todayStr = () => {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
 
 export const DEFAULT_SEARCH_OPTIONS: SearchUiOptions = {
   fields: [],

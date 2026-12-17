@@ -253,6 +253,7 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
   const [dateStr, setDateStr] = useState(initialDateInfo.dateStr);
   const [timeStr, setTimeStr] = useState(initialDateInfo.timeStr);
   const [errors, setErrors] = useState<Partial<Record<keyof FormState, string>>>({});
+  const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const set = (key: keyof FormState) => (value: string | Photo[]) =>
@@ -293,81 +294,92 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
     setErrors(next);
     if (Object.keys(next).length > 0) return;
 
+    setSaveError('');
     setSaving(true);
-    const now = Date.now();
-    const dateEdited = dateStr !== initialDateInfo.dateStr || timeStr !== initialDateInfo.timeStr;
-    let date: number;
-    if (!dateEdited) {
-      date = initial ? initial.date : now;
-    } else {
-      const parsed = new Date(`${dateStr}T${timeStr || '00:00'}`).getTime();
-      date = Number.isNaN(parsed) ? (initial ? initial.date : now) : parsed;
+    try {
+      const now = Date.now();
+      const dateEdited = dateStr !== initialDateInfo.dateStr || timeStr !== initialDateInfo.timeStr;
+      let date: number;
+      if (!dateEdited) {
+        date = initial ? initial.date : now;
+      } else {
+        const parsed = new Date(`${dateStr}T${timeStr || '00:00'}`).getTime();
+        date = Number.isNaN(parsed) ? (initial ? initial.date : now) : parsed;
+      }
+
+      let workSessions = initial?.workSessions ? [...initial.workSessions] : undefined;
+      let startedAt = initial?.startedAt;
+      let completedAt = initial?.completedAt;
+      let workDurationMs = initial?.workDurationMs;
+      let durationMinutes = initial?.durationMinutes;
+
+      if (status === 'in_progress') {
+        if (!workSessions) workSessions = [];
+        if (!workSessions.some((s) => !s.endedAt)) {
+          workSessions.push({ startedAt: now });
+        }
+        startedAt = startedAt ?? now;
+        completedAt = undefined;
+      } else if (status === 'pending') {
+        if (workSessions && workSessions.length > 0) {
+          workSessions = workSessions.map((s) => (s.endedAt ? s : { ...s, endedAt: now }));
+          workDurationMs = workSessions.reduce(
+            (sum, s) => (s.endedAt && s.endedAt >= s.startedAt ? sum + (s.endedAt - s.startedAt) : sum),
+            0
+          );
+          durationMinutes = workDurationMs > 0 ? Math.max(1, Math.round(workDurationMs / 60000)) : durationMinutes;
+        }
+        completedAt = undefined;
+      } else if (status === 'completed') {
+        if (workSessions && workSessions.length > 0) {
+          workSessions = workSessions.map((s) => (s.endedAt ? s : { ...s, endedAt: now }));
+          workDurationMs = workSessions.reduce(
+            (sum, s) => (s.endedAt && s.endedAt >= s.startedAt ? sum + (s.endedAt - s.startedAt) : sum),
+            0
+          );
+          durationMinutes = workDurationMs > 0 ? Math.max(1, Math.round(workDurationMs / 60000)) : durationMinutes;
+        }
+        completedAt = initial?.status === 'completed' && initial?.completedAt ? initial.completedAt : now;
+      }
+
+      await saveFault({
+        ...(initial ?? {}),
+        customerId: form.phone2.trim(),
+        customerName: form.customerName.trim(),
+        address: form.address.trim() || areaQuery.trim(),
+        phone: form.phone.trim(),
+        phone2: form.phone2.trim(),
+        pboNumber: selectedPbo?.number ?? form.pboNumber,
+        faultType: form.faultType.trim(),
+        actualFaultType: form.actualFaultType.trim() || undefined,
+        signalDbm: parsedSignal,
+        description: form.description.trim(),
+        solution: form.solution.trim() || undefined,
+        completionNotes: form.completionNotes.trim() || undefined,
+        notes: form.notes.trim(),
+        photos: form.photos,
+        status,
+        date,
+        workSessions,
+        startedAt,
+        completedAt,
+        workDurationMs,
+        durationMinutes,
+        areaId: form.areaId || undefined,
+        pboId: form.pboId || undefined,
+        ...(initial ? { id: initial.id, createdAt: initial.createdAt } : {}),
+      });
+      onSaved();
+    } catch {
+      setSaveError(
+        tr(
+          'تعذر حفظ العطل في قاعدة البيانات المحلية. تأكد من توفر مساحة كافية وحاول مرة أخرى.',
+          'Impossible d’enregistrer le dérangement dans le stockage local.'
+        )
+      );
+    } finally {
+      setSaving(false);
     }
-
-    let workSessions = initial?.workSessions ? [...initial.workSessions] : undefined;
-    let startedAt = initial?.startedAt;
-    let completedAt = initial?.completedAt;
-    let workDurationMs = initial?.workDurationMs;
-    let durationMinutes = initial?.durationMinutes;
-
-    if (status === 'in_progress') {
-      if (!workSessions) workSessions = [];
-      if (!workSessions.some((s) => !s.endedAt)) {
-        workSessions.push({ startedAt: now });
-      }
-      startedAt = startedAt ?? now;
-      completedAt = undefined;
-    } else if (status === 'pending') {
-      if (workSessions && workSessions.length > 0) {
-        workSessions = workSessions.map((s) => (s.endedAt ? s : { ...s, endedAt: now }));
-        workDurationMs = workSessions.reduce(
-          (sum, s) => (s.endedAt && s.endedAt >= s.startedAt ? sum + (s.endedAt - s.startedAt) : sum),
-          0
-        );
-        durationMinutes = workDurationMs > 0 ? Math.max(1, Math.round(workDurationMs / 60000)) : durationMinutes;
-      }
-      completedAt = undefined;
-    } else if (status === 'completed') {
-      if (workSessions && workSessions.length > 0) {
-        workSessions = workSessions.map((s) => (s.endedAt ? s : { ...s, endedAt: now }));
-        workDurationMs = workSessions.reduce(
-          (sum, s) => (s.endedAt && s.endedAt >= s.startedAt ? sum + (s.endedAt - s.startedAt) : sum),
-          0
-        );
-        durationMinutes = workDurationMs > 0 ? Math.max(1, Math.round(workDurationMs / 60000)) : durationMinutes;
-      }
-      completedAt = initial?.status === 'completed' && initial?.completedAt ? initial.completedAt : now;
-    }
-
-    await saveFault({
-      ...(initial ?? {}),
-      customerId: form.phone2.trim(),
-      customerName: form.customerName.trim(),
-      address: form.address.trim() || areaQuery.trim(),
-      phone: form.phone.trim(),
-      phone2: form.phone2.trim(),
-      pboNumber: selectedPbo?.number ?? form.pboNumber,
-      faultType: form.faultType.trim(),
-      actualFaultType: form.actualFaultType.trim() || undefined,
-      signalDbm: parsedSignal,
-      description: form.description.trim(),
-      solution: form.solution.trim() || undefined,
-      completionNotes: form.completionNotes.trim() || undefined,
-      notes: form.notes.trim(),
-      photos: form.photos,
-      status,
-      date,
-      workSessions,
-      startedAt,
-      completedAt,
-      workDurationMs,
-      durationMinutes,
-      areaId: form.areaId || undefined,
-      pboId: form.pboId || undefined,
-      ...(initial ? { id: initial.id, createdAt: initial.createdAt } : {}),
-    });
-    setSaving(false);
-    onSaved();
   };
 
   const err = (key: keyof FormState) =>
@@ -416,13 +428,16 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
       title={initial ? tr('تعديل العطل', 'Modifier le dérangement') : tr('تسجيل عطل جديد', 'Nouveau dérangement')}
       onClose={onClose}
       actions={
-        <>
-          <button type="button" onClick={submit} disabled={saving} className="btn-primary flex-1">
-            <Save size={16} />
-            {saving ? t.common.saving : t.common.save}
-          </button>
-          <button type="button" onClick={onClose} className="btn-ghost flex-1">{t.common.cancel}</button>
-        </>
+        <div className="w-full space-y-2">
+          {saveError && <p className="text-[11px] text-red-400 text-center">{saveError}</p>}
+          <div className="flex gap-2.5 w-full">
+            <button type="button" onClick={submit} disabled={saving} className="btn-primary flex-1">
+              <Save size={16} />
+              {saving ? t.common.saving : t.common.save}
+            </button>
+            <button type="button" onClick={onClose} className="btn-ghost flex-1">{t.common.cancel}</button>
+          </div>
+        </div>
       }
     >
       <div>
@@ -520,7 +535,16 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
           className="input rtl:text-right ltr:text-left"
           dir="ltr"
           value={areaQuery}
-          onChange={(e) => setAreaQuery(e.target.value)}
+          onChange={(e) => {
+            const val = e.target.value;
+            setAreaQuery(val);
+            if (form.areaId) {
+              const current = areas.find((a) => a.id === form.areaId);
+              if (!current || val.trim().toLowerCase() !== current.code.toLowerCase()) {
+                setForm((f) => ({ ...f, areaId: '', pboId: '', pboNumber: '' }));
+              }
+            }
+          }}
           onFocus={() => setAreaFocused(true)}
           onBlur={() => {
             areaBlurTimer.current = setTimeout(() => setAreaFocused(false), 150);

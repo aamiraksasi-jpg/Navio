@@ -1,8 +1,19 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ShieldCheck, TriangleAlert } from 'lucide-react';
 import type { FaultStatus } from './lib/types';
-import { DataProvider } from './context/DataContext';
-import { LanguageProvider } from './context/LanguageContext';
+import { DataProvider, useData } from './context/DataContext';
+import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { BottomNav, type PageId } from './components/BottomNav';
+import { BackupReminderBanner } from './components/BackupReminderBanner';
+import {
+  BACKUP_REMINDER_EVENT,
+  evaluateBackupReminder,
+  loadBackupReminderState,
+  maybeSendLocalBackupSystemNotification,
+  snoozeBackupReminder,
+  type BackupReminderState,
+} from './lib/backupReminder';
+import { exportAndDownloadBackup } from './lib/backupExport';
 import { DashboardPage } from './pages/DashboardPage';
 import { FaultsPage, type FaultsFilter } from './pages/FaultsPage';
 import { AreasPage } from './pages/AreasPage';
@@ -16,6 +27,9 @@ import { ScanPage } from './pages/ScanPage';
 type AppPage = PageId | 'visits' | 'notebook' | 'scan';
 
 function AppContent() {
+  const { loading, customers, faults, visits, neighborhoods, faultTypes, areas, pbos, scanSheets } =
+    useData();
+  const { lang, tr } = useLanguage();
   const nonceRef = useRef(0);
   const nextNonce = () => {
     nonceRef.current += 1;
@@ -24,6 +38,14 @@ function AppContent() {
 
   const [page, setPage] = useState<AppPage>('dashboard');
   const [returnPage, setReturnPage] = useState<PageId>('dashboard');
+  const [reminderState, setReminderState] = useState<BackupReminderState>(() =>
+    loadBackupReminderState()
+  );
+  const [clockTick, setClockTick] = useState<number>(() => Date.now());
+  const [quickBackupToast, setQuickBackupToast] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [faultsFilter, setFaultsFilter] = useState<FaultsFilter>({
     status: 'all',
     dateScope: 'today',
@@ -115,12 +137,113 @@ function AppContent() {
     window.scrollTo({ top: 0 });
   };
 
+  const totalRecords =
+    customers.length +
+    faults.length +
+    visits.length +
+    neighborhoods.length +
+    faultTypes.length +
+    areas.length +
+    pbos.length +
+    scanSheets.length;
+
+  useEffect(() => {
+    const syncReminder = () => {
+      setReminderState(loadBackupReminderState());
+      setClockTick(Date.now());
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncReminder();
+      }
+    };
+    window.addEventListener(BACKUP_REMINDER_EVENT, syncReminder);
+    window.addEventListener('storage', syncReminder);
+    window.addEventListener('focus', syncReminder);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const intervalId = window.setInterval(syncReminder, 15 * 60 * 1000);
+    return () => {
+      window.removeEventListener(BACKUP_REMINDER_EVENT, syncReminder);
+      window.removeEventListener('storage', syncReminder);
+      window.removeEventListener('focus', syncReminder);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, []);
+
+  const reminderEval = evaluateBackupReminder(reminderState, totalRecords, clockTick);
+  const isBackupDue = !loading && reminderEval.isDue;
+
+  useEffect(() => {
+    if (!isBackupDue) return;
+    maybeSendLocalBackupSystemNotification(reminderState, reminderEval, totalRecords, lang, clockTick, () => {
+      setPage('backup');
+      window.scrollTo({ top: 0 });
+    });
+  }, [isBackupDue, reminderState, reminderEval, totalRecords, lang, clockTick]);
+
+  useEffect(() => {
+    if (!quickBackupToast) return;
+    const timer = window.setTimeout(() => setQuickBackupToast(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [quickBackupToast]);
+
+  const handleQuickExportFromBanner = async () => {
+    try {
+      const { reminderState: nextState } = await exportAndDownloadBackup(totalRecords);
+      setReminderState(nextState);
+      setQuickBackupToast({
+        type: 'success',
+        text: tr(
+          'تم تصدير النسخة الاحتياطية بنجاح، تحقق من مجلد التنزيلات.',
+          'Sauvegarde exportée avec succès, vérifiez le dossier Téléchargements.'
+        ),
+      });
+    } catch {
+      setQuickBackupToast({
+        type: 'error',
+        text: tr(
+          'فشل تصدير النسخة الاحتياطية. حاول مرة أخرى.',
+          "Échec de l'exportation de la sauvegarde. Réessayez."
+        ),
+      });
+    }
+  };
+
+  const handleSnoozeFromBanner = () => {
+    setReminderState(snoozeBackupReminder(24));
+  };
+
   const activeNavTab: PageId =
     page === 'visits' || page === 'notebook' || page === 'scan' ? returnPage : page;
 
   return (
     <div className="min-h-screen bg-navy-900">
       <div className="max-w-md mx-auto px-4 pt-6 pb-28">
+        {quickBackupToast && page !== 'backup' && (
+          <div
+            role="status"
+            className={`card p-3.5 mb-4 flex items-center gap-2.5 ${
+              quickBackupToast.type === 'success' ? 'border-emerald-500/40' : 'border-red-500/40'
+            }`}
+          >
+            {quickBackupToast.type === 'success' ? (
+              <ShieldCheck size={18} className="text-emerald-400 shrink-0" />
+            ) : (
+              <TriangleAlert size={18} className="text-red-400 shrink-0" />
+            )}
+            <p className="text-xs text-gray-200 leading-relaxed">{quickBackupToast.text}</p>
+          </div>
+        )}
+        {isBackupDue && page !== 'backup' && (
+          <BackupReminderBanner
+            evaluation={reminderEval}
+            totalRecords={totalRecords}
+            onQuickExport={handleQuickExportFromBanner}
+            onSnooze={handleSnoozeFromBanner}
+            onOpenSettings={() => navigate('backup')}
+          />
+        )}
         {page === 'dashboard' && (
           <DashboardPage
             onNavigate={navigate}
@@ -190,7 +313,7 @@ function AppContent() {
           />
         )}
       </div>
-      <BottomNav active={activeNavTab} onChange={navigate} />
+      <BottomNav active={activeNavTab} onChange={navigate} backupReminderDue={isBackupDue} />
     </div>
   );
 }

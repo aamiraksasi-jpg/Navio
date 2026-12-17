@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useMemo, type ReactNode } from 'react';
 import {
   listCustomers,
   listFaults,
@@ -39,35 +39,43 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
-    const [c, f, v, n, ft, ar, pb, ss] = await Promise.all([
-      listCustomers(),
-      listFaults(),
-      listVisits(),
-      listNeighborhoods(),
-      listFaultTypes(),
-      listAreas(),
-      listPbos(),
-      listScanSheets(),
-    ]);
-    setCustomers(c.sort((a, b) => b.createdAt - a.createdAt));
-    setFaults(f.sort((a, b) => (a.date - b.date) || (a.createdAt - b.createdAt)));
-    setVisits(v.sort((a, b) => b.createdAt - a.createdAt));
-    setNeighborhoods(n.sort((a, b) => b.createdAt - a.createdAt));
-    setFaultTypes(ft.sort((a, b) => a.name.localeCompare(b.name, 'ar')));
-    setAreas(ar.sort((a, b) => a.code.localeCompare(b.code, 'en')));
-    setPbos(pb.sort((a, b) => a.number.localeCompare(b.number, 'en', { numeric: true })));
-    setScanSheets(ss.sort((a, b) => b.createdAt - a.createdAt));
-    setLoading(false);
+    try {
+      const [c, f, v, n, ft, ar, pb, ss] = await Promise.all([
+        listCustomers(),
+        listFaults(),
+        listVisits(),
+        listNeighborhoods(),
+        listFaultTypes(),
+        listAreas(),
+        listPbos(),
+        listScanSheets(),
+      ]);
+      setCustomers(c.sort((a, b) => b.createdAt - a.createdAt));
+      setFaults(f.sort((a, b) => (a.date - b.date) || (a.createdAt - b.createdAt)));
+      setVisits(v.sort((a, b) => b.createdAt - a.createdAt));
+      setNeighborhoods(n.sort((a, b) => b.createdAt - a.createdAt));
+      setFaultTypes(ft.sort((a, b) => a.name.localeCompare(b.name, 'ar')));
+      setAreas(ar.sort((a, b) => a.code.localeCompare(b.code, 'en')));
+      setPbos(pb.sort((a, b) => a.number.localeCompare(b.number, 'en', { numeric: true })));
+      setScanSheets(ss.sort((a, b) => b.createdAt - a.createdAt));
+    } catch (err) {
+      console.error('Failed to load IndexedDB data:', err);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
-    refresh().catch(console.error);
+    void refresh();
   }, [refresh]);
 
+  const value = useMemo(
+    () => ({ customers, faults, visits, neighborhoods, faultTypes, areas, pbos, scanSheets, loading, refresh }),
+    [customers, faults, visits, neighborhoods, faultTypes, areas, pbos, scanSheets, loading, refresh]
+  );
+
   return (
-    <DataContext.Provider
-      value={{ customers, faults, visits, neighborhoods, faultTypes, areas, pbos, scanSheets, loading, refresh }}
-    >
+    <DataContext.Provider value={value}>
       {children}
     </DataContext.Provider>
   );

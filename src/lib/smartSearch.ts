@@ -124,19 +124,37 @@ export function rangeLastDays(n: number): DateRange {
   return { from: s, to: dayStart() + DAY - 1 };
 }
 
+function parseLocalDayParts(dateStr: string): [number, number, number] | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const check = new Date(y, mo - 1, d);
+  if (check.getFullYear() !== y || check.getMonth() !== mo - 1 || check.getDate() !== d) return null;
+  return [y, mo, d];
+}
+
 /** 'YYYY-MM-DD' parsed as a LOCAL day */
-export function rangeSpecificDate(dateStr: string): DateRange {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const s = new Date(y, m - 1, d).setHours(0, 0, 0, 0);
+export function rangeSpecificDate(dateStr: string): DateRange | undefined {
+  const parts = parseLocalDayParts(dateStr);
+  if (!parts) return undefined;
+  const s = new Date(parts[0], parts[1] - 1, parts[2]).setHours(0, 0, 0, 0);
   return { from: s, to: s + DAY - 1 };
 }
 
-export function rangeFromTo(fromStr: string, toStr: string): DateRange {
-  const [fy, fm, fd] = fromStr.split('-').map(Number);
-  const [ty, tm, td] = toStr.split('-').map(Number);
+export function rangeFromTo(fromStr: string, toStr: string): DateRange | undefined {
+  const fp = parseLocalDayParts(fromStr);
+  const tp = parseLocalDayParts(toStr || fromStr);
+  if (!fp && !tp) return undefined;
+  const [fy, fm, fd] = fp ?? tp!;
+  const [ty, tm, td] = tp ?? fp!;
   const from = new Date(fy, fm - 1, fd).setHours(0, 0, 0, 0);
   const to = new Date(ty, tm - 1, td).setHours(23, 59, 59, 999);
-  return { from, to };
+  if (from <= to) return { from, to };
+  const swappedFrom = new Date(ty, tm - 1, td).setHours(0, 0, 0, 0);
+  const swappedTo = new Date(fy, fm - 1, fd).setHours(23, 59, 59, 999);
+  return { from: swappedFrom, to: swappedTo };
 }
 
 export const inRange = (ts: number, r?: DateRange): boolean => !r || (ts >= r.from && ts <= r.to);

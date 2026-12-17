@@ -6,7 +6,9 @@ export function uid(): string {
 }
 
 export function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 export const startOfToday = () => {
@@ -221,6 +223,7 @@ export const pauseFaultWork = async (id: string, nextStatus: FaultStatus = 'pend
   await put('faults', {
     ...fault,
     status: nextStatus === 'completed' ? 'pending' : nextStatus,
+    completedAt: undefined,
     ...(hasSessions ? { workSessions: sessions, workDurationMs, durationMinutes } : {}),
     updatedAt: now,
   });
@@ -356,6 +359,7 @@ export const pauseVisitWork = async (id: string) => {
   await put('visits', {
     ...visit,
     status: 'pending',
+    completedAt: undefined,
     ...(hasSessions ? { workSessions: sessions, workDurationMs, durationMinutes } : {}),
     updatedAt: now,
   });
@@ -399,7 +403,9 @@ function collectPhotos(items: { photos?: Photo[] }[]): Map<string, Blob> {
   const map = new Map<string, Blob>();
   for (const item of items) {
     for (const photo of item.photos ?? []) {
-      map.set(photo.id, photo.blob);
+      if (photo && photo.id && photo.blob instanceof Blob) {
+        map.set(photo.id, photo.blob);
+      }
     }
   }
   return map;
@@ -415,7 +421,10 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 function base64ToBlob(base64: string, type: string): Blob {
-  const [, data] = base64.split(',');
+  if (typeof base64 !== 'string') throw new Error('invalid');
+  const commaIdx = base64.indexOf(',');
+  const data = commaIdx >= 0 ? base64.slice(commaIdx + 1) : base64;
+  if (!data) throw new Error('invalid');
   const bin = atob(data);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -453,41 +462,77 @@ export async function restoreBackup(file: File): Promise<void> {
   const text = await file.text();
   const parsed = JSON.parse(text) as BackupData & { photos?: Record<string, string> };
 
-  if (parsed.app !== 'fibernexa' || !parsed.data) {
+  if (!parsed || parsed.app !== 'fibernexa' || !parsed.data || typeof parsed.data !== 'object') {
     throw new Error('invalid');
   }
 
-  await clearAll();
+  const asArray = <T>(val: unknown, required = false): T[] => {
+    if (val === undefined || val === null) {
+      if (required) throw new Error('invalid');
+      return [];
+    }
+    if (!Array.isArray(val)) throw new Error('invalid');
+    return val as T[];
+  };
+
+  // Validate all collections and decode every photo in memory BEFORE touching existing DB data.
+  const rawCustomers = asArray<Customer & { photosBefore?: Photo[]; photosAfter?: Photo[] }>(parsed.data.customers);
+  const rawFaults = asArray<Fault & { photosBefore?: Photo[]; photosAfter?: Photo[] }>(parsed.data.faults);
+  const rawVisits = asArray<Visit>(parsed.data.visits);
+  const rawNeighborhoods = asArray<Neighborhood & { photosBefore?: Photo[]; photosAfter?: Photo[] }>(parsed.data.neighborhoods);
+  const rawFaultTypes = asArray<FaultType>(parsed.data.faultTypes);
+  const rawAreas = asArray<Area>(parsed.data.areas);
+  const rawPbos = asArray<Pbo>(parsed.data.pbos);
+  const rawScanSheets = asArray<ScanSheet>(parsed.data.scanSheets);
 
   const photoBlobs = new Map<string, Blob>();
-  for (const [id, base64] of Object.entries(parsed.photos ?? {})) {
-    // type is stored inside the base64 data URL
-    const type = base64.slice(base64.indexOf(':') + 1, base64.indexOf(';'));
-    photoBlobs.set(id, base64ToBlob(base64, type));
+  if (parsed.photos && typeof parsed.photos === 'object') {
+    for (const [id, base64] of Object.entries(parsed.photos)) {
+      if (typeof base64 !== 'string') throw new Error('invalid');
+      const colonIdx = base64.indexOf(':');
+      const semiIdx = base64.indexOf(';');
+      const type =
+        colonIdx >= 0 && semiIdx > colonIdx
+          ? base64.slice(colonIdx + 1, semiIdx)
+          : 'image/jpeg';
+      photoBlobs.set(id, base64ToBlob(base64, type));
+    }
   }
 
   const revive = <T extends { photos?: Photo[] }>(item: T & { photosBefore?: Photo[]; photosAfter?: Photo[] }): T => {
-    const reviver = (p: { id: string; type: string }): Photo => ({
-      id: p.id,
-      type: p.type,
-      blob: photoBlobs.get(p.id) ?? new Blob([], { type: p.type }),
-    });
-    const legacy = [...(item.photosBefore ?? []), ...(item.photosAfter ?? [])].map(reviver);
-    const photos = item.photos ? item.photos.map(reviver) : legacy;
+    const reviver = (p: { id: string; type?: string }): Photo => {
+      const mime = p.type || 'image/jpeg';
+      return {
+        id: p.id,
+        type: mime,
+        blob: photoBlobs.get(p.id) ?? new Blob([], { type: mime }),
+      };
+    };
+    const legacy = [
+      ...(Array.isArray(item.photosBefore) ? item.photosBefore : []),
+      ...(Array.isArray(item.photosAfter) ? item.photosAfter : []),
+    ].map(reviver);
+    const photos = Array.isArray(item.photos) ? item.photos.map(reviver) : legacy;
     const { photosBefore: _b, photosAfter: _a, ...rest } = item; // eslint-disable-line @typescript-eslint/no-unused-vars
     return { ...(rest as T), photos };
   };
 
+  const revivedCustomers = rawCustomers.map(revive);
+  const revivedFaults = rawFaults.map(revive);
+  const revivedNeighborhoods = rawNeighborhoods.map(revive);
+
+  await clearAll();
+
   await Promise.all([
-    bulkPut('customers', (parsed.data.customers ?? []).map(revive)),
-    bulkPut('faults', (parsed.data.faults ?? []).map(revive)),
-    bulkPut('visits', parsed.data.visits ?? []),
-    bulkPut('neighborhoods', (parsed.data.neighborhoods ?? []).map(revive)),
-    bulkPut('faultTypes', parsed.data.faultTypes ?? []),
+    bulkPut('customers', revivedCustomers),
+    bulkPut('faults', revivedFaults),
+    bulkPut('visits', rawVisits),
+    bulkPut('neighborhoods', revivedNeighborhoods),
+    bulkPut('faultTypes', rawFaultTypes),
     // Older backup files predate areas/pbos/scanSheets; restore them only when present.
-    bulkPut('areas', parsed.data.areas ?? []),
-    bulkPut('pbos', parsed.data.pbos ?? []),
-    bulkPut('scanSheets', parsed.data.scanSheets ?? []),
+    bulkPut('areas', rawAreas),
+    bulkPut('pbos', rawPbos),
+    bulkPut('scanSheets', rawScanSheets),
   ]);
 }
 

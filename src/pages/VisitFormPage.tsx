@@ -34,6 +34,7 @@ export function VisitFormPage({ initial, onClose, onSaved }: VisitFormPageProps)
   const [status, setStatus] = useState<VisitStatus>(initial?.status ?? 'pending');
   const [date, setDate] = useState(initial?.date ?? today());
   const [error, setError] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const lineProfiles = useMemo(
@@ -64,20 +65,28 @@ export function VisitFormPage({ initial, onClose, onSaved }: VisitFormPageProps)
       setError(tr('اسم صاحب الخط أو المهمة مطلوب', 'Le nom du titulaire ou de la tâche est requis'));
       return;
     }
+    setSaveError('');
     setSaving(true);
-    await saveVisit({
-      ...(initial ?? {}),
-      customerId: form.customerId || form.phone.trim(),
-      customerName: form.customerName.trim(),
-      address: form.address.trim(),
-      phone: form.phone.trim(),
-      notes: form.notes.trim(),
-      status,
-      date,
-      ...(initial ? { id: initial.id, createdAt: initial.createdAt } : {}),
-    });
-    setSaving(false);
-    onSaved();
+    try {
+      await saveVisit({
+        ...(initial ?? {}),
+        customerId: form.customerId || form.phone.trim(),
+        customerName: form.customerName.trim(),
+        address: form.address.trim(),
+        phone: form.phone.trim(),
+        notes: form.notes.trim(),
+        status,
+        date,
+        ...(initial ? { id: initial.id, createdAt: initial.createdAt } : {}),
+      });
+      onSaved();
+    } catch {
+      setSaveError(
+        tr('تعذر حفظ المهمة في التخزين المحلي.', 'Impossible d’enregistrer la tâche.')
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -85,13 +94,16 @@ export function VisitFormPage({ initial, onClose, onSaved }: VisitFormPageProps)
       title={initial ? tr('تعديل المهمة', 'Modifier la tâche') : tr('مهمة جديدة', 'Nouvelle tâche')}
       onClose={onClose}
       actions={
-        <>
-          <button type="button" onClick={submit} disabled={saving} className="btn-primary flex-1">
-            <Save size={16} />
-            {saving ? t.common.saving : t.common.save}
-          </button>
-          <button type="button" onClick={onClose} className="btn-ghost flex-1">{t.common.cancel}</button>
-        </>
+        <div className="w-full space-y-2">
+          {saveError && <p className="text-[11px] text-red-400 text-center">{saveError}</p>}
+          <div className="flex gap-2.5 w-full">
+            <button type="button" onClick={submit} disabled={saving} className="btn-primary flex-1">
+              <Save size={16} />
+              {saving ? t.common.saving : t.common.save}
+            </button>
+            <button type="button" onClick={onClose} className="btn-ghost flex-1">{t.common.cancel}</button>
+          </div>
+        </div>
       }
     >
       {lineProfiles.length > 0 && (

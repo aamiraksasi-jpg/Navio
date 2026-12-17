@@ -10,18 +10,21 @@ import {
   CheckCircle2,
   ChevronLeft,
   Clock,
+  ExternalLink,
   FileDown,
   FileText,
   Gauge,
   History,
   Layers,
   Lightbulb,
+  Loader2,
   MapPin,
   Package,
   Printer,
   Repeat,
   Search,
   Send,
+  Share2,
   Signal,
   Sparkles,
   Timer,
@@ -41,9 +44,14 @@ import {
   type PeriodPreset,
 } from '../lib/analytics';
 import {
+  openSavedPdfOnAndroid,
+  shareSavedPdfOnAndroid,
+} from '../lib/nativePdfSave';
+import {
   buildFrenchPdfReportModel,
   exportFrenchPdfReport,
   printFrenchPdfReport,
+  type PdfExportResult,
 } from '../lib/pdfReport';
 import { createRecordResolvers } from '../lib/smartSearch';
 import {
@@ -224,7 +232,12 @@ export function StatsPage({
   const [referenceFaultId, setReferenceFaultId] = useState<string>('');
   const [selectedFault, setSelectedFault] = useState<Fault | null>(null);
   const [selectedLine, setSelectedLine] = useState<LineTarget | null>(null);
-  const [pdfFeedback, setPdfFeedback] = useState<string | null>(null);
+  const [pdfExporting, setPdfExporting] = useState(false);
+  const [pdfFeedback, setPdfFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    exportResult?: PdfExportResult;
+  } | null>(null);
 
   const tabs: { id: StatsTab; label: string; icon: typeof BarChart3 }[] = useMemo(
     () => [
@@ -273,34 +286,109 @@ export function StatsPage({
     [solutionSearch, faults, areas, pbos, referenceFault, lang]
   );
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
+    if (pdfExporting) return;
+    setPdfExporting(true);
+    setPdfFeedback(null);
     try {
-      exportFrenchPdfReport(pdfModel);
-      setPdfFeedback(
-        tr(
-          `تم إنشاء التقرير الفرنسي: ${pdfModel.summary.filename}`,
-          `Rapport PDF généré : ${pdfModel.summary.filename}`
-        )
-      );
+      const result = await exportFrenchPdfReport(pdfModel);
+      if (!result.saved || result.bytesWritten <= 0) {
+        throw new Error('SAVE_VERIFICATION_FAILED');
+      }
+      if (result.platform === 'android') {
+        setPdfFeedback({
+          type: 'success',
+          exportResult: result,
+          message: tr(
+            `تم حفظ ملف PDF بنجاح في مجلد التنزيلات: ${result.location}`,
+            `PDF enregistré dans Téléchargements : ${result.location}`
+          ),
+        });
+      } else {
+        setPdfFeedback({
+          type: 'success',
+          exportResult: result,
+          message: tr(
+            `تم إنشاء وتحميل التقرير: ${result.fileName}`,
+            `Rapport PDF généré et téléchargé : ${result.fileName}`
+          ),
+        });
+      }
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      let errorMsg: string;
+      if (code.includes('NATIVE_PLUGIN_UNAVAILABLE')) {
+        errorMsg = tr(
+          'تعذر العثور على وحدة حفظ PDF الأصلية في التطبيق. أعد مزامنة وبناء ملف APK عبر Capacitor ثم أعد المحاولة.',
+          "Module natif d'enregistrement PDF indisponible dans cette build APK."
+        );
+      } else if (code.includes('INVALID_PDF')) {
+        errorMsg = tr(
+          'فشل التحقق من بنية ملف PDF المُنشأ ولم يتم حفظ أي ملف.',
+          'La vérification du fichier PDF généré a échoué.'
+        );
+      } else {
+        errorMsg = tr(
+          'فشل حفظ ملف PDF في مجلد التنزيلات على الجهاز. تأكد من توفر مساحة تخزين ثم أعد المحاولة.',
+          "Échec de l'enregistrement du PDF dans le dossier Téléchargements."
+        );
+      }
+      setPdfFeedback({ type: 'error', message: errorMsg });
+    } finally {
+      setPdfExporting(false);
+    }
+  };
+
+  const handleOpenSavedPdf = async () => {
+    const uri = pdfFeedback?.exportResult?.uri;
+    if (!uri) return;
+    try {
+      await openSavedPdfOnAndroid(uri);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setPdfFeedback((prev) => ({
+        type: 'error',
+        exportResult: prev?.exportResult,
+        message: msg.includes('NO_PDF_VIEWER')
+          ? tr(
+              'تم حفظ الملف، لكن لا يوجد تطبيق عارض PDF مثبت على الهاتف لفتحه. يمكنك استخدام زر المشاركة أو فتحه من مدير الملفات.',
+              'Fichier enregistré, mais aucun lecteur PDF n’est installé. Utilisez Partager ou le gestionnaire de fichiers.'
+            )
+          : tr(
+              'تعذر فتح ملف PDF مباشرة من التطبيق. يمكنك فتحه من مجلد Download في مدير الملفات.',
+              'Impossible d’ouvrir le PDF directement. Ouvrez-le depuis Téléchargements.'
+            ),
+      }));
+    }
+  };
+
+  const handleShareSavedPdf = async () => {
+    const res = pdfFeedback?.exportResult;
+    if (!res?.uri) return;
+    try {
+      await shareSavedPdfOnAndroid(res.uri, res.fileName);
     } catch {
-      setPdfFeedback(
-        tr(
-          'تعذر إنشاء ملف PDF مباشرة. جرّب زر الطباعة / الحفظ كـ PDF.',
-          "Impossible de générer le PDF directement. Essayez Imprimer / Sauvegarder PDF."
-        )
-      );
+      setPdfFeedback((prev) => ({
+        type: 'error',
+        exportResult: prev?.exportResult,
+        message: tr(
+          'تعذر فتح قائمة مشاركة الملف على الجهاز.',
+          'Impossible d’ouvrir le menu de partage sur cet appareil.'
+        ),
+      }));
     }
   };
 
   const handlePrintPdf = () => {
     const ok = printFrenchPdfReport(pdfModel);
     if (!ok) {
-      setPdfFeedback(
-        tr(
+      setPdfFeedback({
+        type: 'error',
+        message: tr(
           'تعذر تشغيل نافذة الطباعة في هذا المتصفح.',
           "Impossible d'ouvrir la fenêtre d'impression dans ce navigateur."
-        )
-      );
+        ),
+      });
     } else {
       setPdfFeedback(null);
     }
@@ -1296,11 +1384,14 @@ export function StatsPage({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={handleDownloadPdf}
-                  className="btn-primary py-3 w-full"
+                  disabled={pdfExporting}
+                  onClick={() => void handleDownloadPdf()}
+                  className="btn-primary py-3 w-full disabled:opacity-60"
                 >
-                  <FileDown size={17} />
-                  {tr('Télécharger PDF (تحميل PDF)', 'Télécharger PDF')}
+                  {pdfExporting ? <Loader2 size={17} className="animate-spin" /> : <FileDown size={17} />}
+                  {pdfExporting
+                    ? tr('جارٍ إنشاء وحفظ PDF...', 'Enregistrement du PDF...')
+                    : tr('Télécharger PDF (تحميل PDF)', 'Télécharger PDF')}
                 </button>
                 <button
                   type="button"
@@ -1313,9 +1404,47 @@ export function StatsPage({
               </div>
 
               {pdfFeedback && (
-                <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2">
-                  {pdfFeedback}
-                </p>
+                <div
+                  className={`rounded-xl px-3.5 py-3 border space-y-2 ${
+                    pdfFeedback.type === 'success'
+                      ? 'text-emerald-200 bg-emerald-500/10 border-emerald-500/35'
+                      : 'text-red-200 bg-red-500/10 border-red-500/35'
+                  }`}
+                >
+                  <p className="text-xs font-semibold leading-relaxed">{pdfFeedback.message}</p>
+                  {pdfFeedback.exportResult && (
+                    <div className="text-[11px] text-slate-300 space-y-0.5 tabular-nums" dir="ltr">
+                      <p className="font-bold text-white truncate">
+                        {pdfFeedback.exportResult.fileName}
+                      </p>
+                      <p className="text-slate-400">
+                        {pdfFeedback.exportResult.location} ·{' '}
+                        {(pdfFeedback.exportResult.bytesWritten / 1024).toFixed(1)} KB
+                      </p>
+                    </div>
+                  )}
+                  {pdfFeedback.exportResult?.platform === 'android' &&
+                    pdfFeedback.exportResult.uri && (
+                      <div className="flex items-center gap-2 pt-1 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenSavedPdf()}
+                          className="min-h-[36px] px-3 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-xs font-bold text-emerald-100 inline-flex items-center gap-1.5"
+                        >
+                          <ExternalLink size={14} />
+                          <span>{tr('فتح PDF', 'Ouvrir PDF')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleShareSavedPdf()}
+                          className="min-h-[36px] px-3 rounded-lg bg-navy-800 border border-navy-600 text-xs font-bold text-cyan-200 inline-flex items-center gap-1.5"
+                        >
+                          <Share2 size={14} />
+                          <span>{tr('مشاركة PDF', 'Partager PDF')}</span>
+                        </button>
+                      </div>
+                    )}
+                </div>
               )}
             </div>
 
