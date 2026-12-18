@@ -375,15 +375,19 @@ export function NavioAiScanSection({
           }
 
           if (!resp.ok || !payload?.navioScan) {
-            // TEMPORARY DIAGNOSTIC
-            const diag = ` [${resp.url || API_BASE || 'relative'} | ${resp.status} | ${resp.headers.get('content-type') ?? '-'} | ${rawBody.slice(0, 100).replace(/\s+/g, ' ')}]`;
+            console.warn(
+              '[NAVIO AI SCAN] Unexpected response',
+              resp.status,
+              resp.headers.get('content-type') ?? '-',
+              rawBody.slice(0, 100)
+            );
             const baseMsg =
               lang === 'fr'
                 ? payload?.messageFr ||
                   `Erreur du serveur (${resp.status}) lors de l’analyse.`
                 : payload?.messageAr ||
                   `تعذر إتمام التحليل من الخادم (رمز ${resp.status}).`;
-            const msg = (payload?.code ? `${baseMsg} [${payload.code}]` : baseMsg) + diag;
+            const msg = payload?.code ? `${baseMsg} [${payload.code}]` : baseMsg;
             encounteredError = msg;
             setImages((prev) =>
               prev.map((img) =>
@@ -455,10 +459,11 @@ export function NavioAiScanSection({
                 'حدث خطأ غير متوقع أثناء إرسال الصورة إلى الخادم.',
                 'Erreur inattendue lors de l’envoi de l’image au serveur.'
               );
-          encounteredError = msg + ` [${API_BASE || 'relative'} | ${String(err).slice(0, 80)}]`;
+          console.warn('[NAVIO AI SCAN] Request failed', String(err).slice(0, 120));
+          encounteredError = msg;
           setImages((prev) =>
             prev.map((img) =>
-              img.id === id ? { ...img, status: 'error', errorMessage: encounteredError ?? msg } : img
+              img.id === id ? { ...img, status: 'error', errorMessage: msg } : img
             )
           );
         }
