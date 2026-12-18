@@ -520,6 +520,26 @@ async function runFreeTierScan(
 async function createApp() {
   const app = express();
   app.disable('x-powered-by');
+  const ALLOWED_ORIGINS = new Set([
+    'https://localhost',
+    'capacitor://localhost',
+    'http://localhost',
+  ]);
+  app.use('/api/navio-ai-scan', (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && ALLOWED_ORIGINS.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '28mb' }));
 
   app.get('/api/navio-ai-scan/status', (_req: Request, res: Response) => {

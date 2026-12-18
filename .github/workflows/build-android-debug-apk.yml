@@ -77,6 +77,8 @@ jobs:
         run: npm ci
 
       - name: Build web assets
+        env:
+          VITE_API_BASE_URL: https://fiber002-343740744538.europe-west2.run.app
         run: npm run build
 
       - name: Sync Capacitor Android project
