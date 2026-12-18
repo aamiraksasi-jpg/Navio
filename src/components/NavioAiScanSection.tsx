@@ -359,23 +359,31 @@ export function NavioAiScanSection({
             }),
           });
 
-          const payload = (await resp.json().catch(() => null)) as {
+          const rawBody = await resp.text().catch(() => '');
+          let payload: {
             navioScan?: { records?: AiRawRecordInput[] };
             reviewHints?: AiReviewHintInput[];
             code?: string;
             detail?: string;
             messageAr?: string;
             messageFr?: string;
-          } | null;
+          } | null = null;
+          try {
+            payload = JSON.parse(rawBody);
+          } catch {
+            payload = null;
+          }
 
           if (!resp.ok || !payload?.navioScan) {
+            // TEMPORARY DIAGNOSTIC
+            const diag = ` [${resp.url || API_BASE || 'relative'} | ${resp.status} | ${resp.headers.get('content-type') ?? '-'} | ${rawBody.slice(0, 100).replace(/\s+/g, ' ')}]`;
             const baseMsg =
               lang === 'fr'
                 ? payload?.messageFr ||
                   `Erreur du serveur (${resp.status}) lors de l’analyse.`
                 : payload?.messageAr ||
                   `تعذر إتمام التحليل من الخادم (رمز ${resp.status}).`;
-            const msg = payload?.code ? `${baseMsg} [${payload.code}]` : baseMsg;
+            const msg = (payload?.code ? `${baseMsg} [${payload.code}]` : baseMsg) + diag;
             encounteredError = msg;
             setImages((prev) =>
               prev.map((img) =>
@@ -447,10 +455,10 @@ export function NavioAiScanSection({
                 'حدث خطأ غير متوقع أثناء إرسال الصورة إلى الخادم.',
                 'Erreur inattendue lors de l’envoi de l’image au serveur.'
               );
-          encounteredError = msg;
+          encounteredError = msg + ` [${API_BASE || 'relative'} | ${String(err).slice(0, 80)}]`;
           setImages((prev) =>
             prev.map((img) =>
-              img.id === id ? { ...img, status: 'error', errorMessage: msg } : img
+              img.id === id ? { ...img, status: 'error', errorMessage: encounteredError ?? msg } : img
             )
           );
         }
