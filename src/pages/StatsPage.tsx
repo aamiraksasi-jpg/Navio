@@ -67,7 +67,15 @@ import {
   LineHistoryView,
   type LineTarget,
 } from '../components/RecordDetailSheets';
+import {
+  DEFAULT_AVG_WAIT_DAYS,
+  MIN_REPAIRED_FOR_REAL_AVG,
+  SIGNAL_GOOD_DBM,
+  SIGNAL_WORST_DBM,
+  getWaitDateColorStyle,
+} from '../lib/signalAndWait';
 import { FaultStatusBadge, LoadingState } from '../components/StatusBadge';
+import { SignalBadge } from '../components/SignalBadge';
 import type { FaultsFilter } from './FaultsPage';
 
 type StatsTab = 'summary' | 'analytics' | 'reports' | 'memory';
@@ -232,6 +240,7 @@ export function StatsPage({
   const [referenceFaultId, setReferenceFaultId] = useState<string>('');
   const [selectedFault, setSelectedFault] = useState<Fault | null>(null);
   const [selectedLine, setSelectedLine] = useState<LineTarget | null>(null);
+  const [overdueModalOpen, setOverdueModalOpen] = useState(false);
   const [pdfExporting, setPdfExporting] = useState(false);
   const [pdfFeedback, setPdfFeedback] = useState<{
     type: 'success' | 'error';
@@ -396,7 +405,7 @@ export function StatsPage({
 
   if (loading) return <LoadingState />;
 
-  const { productivity, speed, backlog, faultAnalysis, memory } = analytics;
+  const { productivity, speed, backlog, waitStats, faultAnalysis, memory } = analytics;
 
   return (
     <>
@@ -615,6 +624,43 @@ export function StatsPage({
                         })
                     : undefined
                 }
+              />
+            </div>
+
+            {/* Average Wait Time (Repaired Faults) & Overdue Unresolved Counter */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <MetricTile
+                icon={Timer}
+                label={
+                  waitStats.isDefault
+                    ? tr('متوسط مدة الانتظار (افتراضي)', 'Attente moyenne (défaut)')
+                    : tr('متوسط مدة الانتظار', 'Attente moyenne')
+                }
+                value={tr(`${waitStats.avgWaitDays} يوم`, `${waitStats.avgWaitDays} j`)}
+                sub={
+                  waitStats.isDefault
+                    ? tr(
+                        `قيمة افتراضية (${DEFAULT_AVG_WAIT_DAYS} أيام) — أقل من ${MIN_REPAIRED_FOR_REAL_AVG} أعطال مُصلَحة بتوقيت`,
+                        `Défaut (${DEFAULT_AVG_WAIT_DAYS} j) — moins de ${MIN_REPAIRED_FOR_REAL_AVG} réparations horodatées`
+                      )
+                    : tr(
+                        `محسوب من ${waitStats.sampleCount} عطل مُصلَح`,
+                        `Basé sur ${waitStats.sampleCount} réparations`
+                      )
+                }
+                color="bg-orange-500/15 text-orange-400"
+              />
+              <MetricTile
+                icon={AlertTriangle}
+                label={tr('أعطال منتظرة أكثر من المتوسط', 'En attente > moyenne')}
+                value={waitStats.overdueFaults.length}
+                sub={tr('اضغط لعرض القائمة من الأقدم', 'Touchez pour voir du plus ancien')}
+                color={
+                  waitStats.overdueFaults.length > 0
+                    ? 'bg-rose-500/15 text-rose-400'
+                    : 'bg-emerald-500/15 text-emerald-400'
+                }
+                onClick={() => setOverdueModalOpen(true)}
               />
             </div>
 
@@ -1117,22 +1163,22 @@ export function StatsPage({
 
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-gray-400 tabular-nums">
                     <span className="text-emerald-300">
-                      {tr('ممتازة (≥ -22):', 'Bon (≥ -22) :')} {faultAnalysis.signalStats.strongCount}
+                      {tr(`جيدة (${SIGNAL_GOOD_DBM} أو أقوى):`, `Bon (${SIGNAL_GOOD_DBM} ou plus fort) :`)} {faultAnalysis.signalStats.strongCount}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="text-amber-300">
-                      {tr('متوسطة (-22 إلى -25):', 'Moyen (-22 à -25) :')} {faultAnalysis.signalStats.moderateCount}
+                      {tr('متوسطة:', 'Moyen :')} {faultAnalysis.signalStats.moderateCount}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="text-rose-400">
-                      {tr('ضعيفة (≤ -25):', 'Faible (≤ -25) :')} {faultAnalysis.signalStats.weakFaults.length}
+                      {tr(`ضعيفة (نحو ${SIGNAL_WORST_DBM}):`, `Faible (vers ${SIGNAL_WORST_DBM}) :`)} {faultAnalysis.signalStats.weakFaults.length}
                     </span>
                   </div>
 
                   {faultAnalysis.signalStats.weakFaults.length > 0 && (
                     <div className="space-y-1.5 pt-1">
                       <p className="text-[11px] font-bold text-rose-300">
-                        {tr('خطوط بإشارة ضعيفة (≤ -25 dBm) للمراجعة', 'Lignes à signal faible (≤ -25 dBm)')}
+                        {tr('خطوط بإشارة ضعيفة للمراجعة', 'Lignes à signal faible à vérifier')}
                       </p>
                       {faultAnalysis.signalStats.weakFaults.slice(0, 4).map((f) => (
                         <button
@@ -1144,9 +1190,7 @@ export function StatsPage({
                           <span className="text-xs font-bold text-gray-200 truncate">
                             {f.customerName} {f.pboNumber ? `· PBO ${f.pboNumber}` : ''}
                           </span>
-                          <span dir="ltr" className="text-xs font-extrabold text-rose-400 tabular-nums shrink-0">
-                            {f.signalDbm} dBm
-                          </span>
+                          <SignalBadge fault={f} compact />
                         </button>
                       ))}
                     </div>
@@ -1708,11 +1752,7 @@ export function StatsPage({
                           {(pbo?.number || f.pboNumber) && (
                             <span>· PBO {pbo?.number || f.pboNumber}</span>
                           )}
-                          {typeof f.signalDbm === 'number' && (
-                            <span dir="ltr" className="text-emerald-300 font-bold tabular-nums">
-                              · {f.signalDbm} dBm
-                            </span>
-                          )}
+                          <SignalBadge fault={f} compact />
                           {workMs !== null && workMs > 0 && (
                             <span className="text-cyan-300">· {formatDurationCompact(workMs, false, lang)}</span>
                           )}
@@ -1841,6 +1881,104 @@ export function StatsPage({
               : undefined
           }
         />
+      )}
+      {overdueModalOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr('الأعطال المنتظرة أكثر من المتوسط', 'Dérangements dépassant la moyenne')}
+        >
+          <div
+            className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+            onClick={() => setOverdueModalOpen(false)}
+          />
+          <div className="relative z-10 bg-navy-850 border border-navy-600/80 rounded-3xl w-full max-w-md max-h-[82dvh] flex flex-col overflow-hidden shadow-2xl animate-scale-in">
+            <div className="flex items-center justify-between px-5 pt-4 pb-3 border-b border-navy-700/80">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-gray-100">
+                  {tr('الأعطال المنتظرة أكثر من المتوسط', 'En attente > moyenne')} ({waitStats.overdueFaults.length})
+                </h3>
+                <p className="text-[11px] text-gray-400 mt-0.5 tabular-nums">
+                  {waitStats.isDefault
+                    ? tr(
+                        `مرتبة من الأقدم · المتوسط الافتراضي: ${waitStats.avgWaitDays} أيام`,
+                        `Du plus ancien · Moyenne par défaut : ${waitStats.avgWaitDays} j`
+                      )
+                    : tr(
+                        `مرتبة من الأقدم · المتوسط الحالي: ${waitStats.avgWaitDays} يوم`,
+                        `Du plus ancien · Moyenne actuelle : ${waitStats.avgWaitDays} j`
+                      )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOverdueModalOpen(false)}
+                className="p-2 rounded-xl bg-navy-800 text-gray-400 hover:text-gray-100"
+                aria-label={t.common.close}
+              >
+                <X size={17} />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-2">
+              {waitStats.overdueFaults.length === 0 ? (
+                <p className="text-xs text-emerald-400 text-center py-6 font-semibold">
+                  {tr('لا توجد أعطال منتظرة تجاوزت المتوسط حالياً', 'Aucun dérangement ne dépasse la moyenne')}
+                </p>
+              ) : (
+                waitStats.overdueFaults.map(({ fault: f, origin, waitMs }) => {
+                  const style = getWaitDateColorStyle(f, waitStats.avgWaitMs);
+                  const { area, pbo } = resolvers.resolveFaultLinks(f);
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        setOverdueModalOpen(false);
+                        setSelectedFault(f);
+                      }}
+                      className="w-full text-start bg-navy-900/70 border border-navy-600/60 hover:border-rose-400/50 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 transition-colors"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-gray-100 truncate">
+                          {f.customerName || tr('بدون اسم', 'Sans nom')}
+                        </p>
+                        <p className="text-[10px] text-gray-400 truncate mt-0.5 tabular-nums">
+                          {[
+                            area?.code || f.address,
+                            pbo?.number || f.pboNumber ? `PBO ${pbo?.number || f.pboNumber}` : '',
+                            f.phone2,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                      <div className="text-end shrink-0 space-y-1">
+                        <span
+                          className="inline-block text-[10px] font-bold rounded-md px-1.5 py-0.5 border tabular-nums"
+                          style={
+                            style
+                              ? {
+                                  color: style.textColor,
+                                  backgroundColor: style.bgColor,
+                                  borderColor: style.borderColor,
+                                }
+                              : undefined
+                          }
+                        >
+                          {formatDateOnlySlash(origin)}
+                        </span>
+                        <p className="text-[10px] font-extrabold text-gray-200 tabular-nums">
+                          {formatDurationCompact(waitMs, false, lang)}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </>
   );

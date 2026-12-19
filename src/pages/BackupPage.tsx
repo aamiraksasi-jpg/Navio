@@ -28,6 +28,8 @@ import {
   type BackupReminderState,
 } from '../lib/backupReminder';
 import { PageHeader } from '../components/PageHeader';
+import { GoogleDriveBackupCard } from '../components/GoogleDriveBackupCard';
+import { getSavedLanguage } from '../lib/i18n';
 
 function formatReminderDate(timestamp: number, lang: 'ar' | 'fr'): string {
   try {
@@ -165,6 +167,10 @@ export function BackupPage({
     setMessage(null);
     try {
       await restoreBackup(file);
+      const restoredLang = getSavedLanguage();
+      if (restoredLang !== lang) {
+        setLang(restoredLang);
+      }
       await refresh();
       setMessage({
         type: 'success',
@@ -378,6 +384,15 @@ export function BackupPage({
           </p>
         </div>
       </button>
+
+      {/* Google Drive Cloud Backup Card */}
+      <GoogleDriveBackupCard
+        totalRecords={totalRecords}
+        onRestored={async () => {
+          await refresh();
+        }}
+        onBackupCompleted={(nextReminder) => setReminderState(nextReminder)}
+      />
 
       {/* Automatic Backup Reminders Card */}
       <div className="card p-4 mb-4">

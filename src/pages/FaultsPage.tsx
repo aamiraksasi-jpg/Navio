@@ -15,7 +15,6 @@ import {
   Pause,
   Send,
   Timer,
-  Signal,
   ArrowRightLeft,
   RotateCcw,
   Calendar,
@@ -35,6 +34,10 @@ import {
   toAsciiDigits,
 } from '../lib/smartSearch';
 import {
+  computeAverageWaitStats,
+  getWaitDateColorStyle,
+} from '../lib/signalAndWait';
+import {
   formatDurationCompact,
   getActiveSession,
   getActiveTransfer,
@@ -52,6 +55,7 @@ import {
 import { useLiveNow } from '../components/LiveTimerText';
 import { PageHeader } from '../components/PageHeader';
 import { FaultStatusBadge, EmptyState, LoadingState } from '../components/StatusBadge';
+import { SignalBadge } from '../components/SignalBadge';
 import { PhotoViewer } from '../components/PhotoViewer';
 import {
   FaultDetailView,
@@ -105,6 +109,7 @@ function FaultCard({
   area,
   pbo,
   todayStart,
+  avgWaitMs,
   onOpenDetail,
   onOpenLine,
   onOpenArea,
@@ -123,6 +128,7 @@ function FaultCard({
   area?: Area;
   pbo?: Pbo;
   todayStart: number;
+  avgWaitMs: number;
   onOpenDetail: () => void;
   onOpenLine: () => void;
   onOpenArea?: (areaId: string) => void;
@@ -170,8 +176,9 @@ function FaultCard({
     }
   };
 
-  const dateLabel = formatShortDateLocalized(fault.date, lang);
-  const isCarryover = fault.date < todayStart && fault.status !== 'completed';
+  const dateLabel = formatShortDateLocalized(fault.date || fault.createdAt, lang);
+  const isCarryover = (fault.date || fault.createdAt) < todayStart && fault.status !== 'completed';
+  const waitDateStyle = getWaitDateColorStyle(fault, avgWaitMs, now);
   const areaText = area?.code || fault.address || '—';
   const pboText = pbo?.number || fault.pboNumber || '—';
 
@@ -194,15 +201,24 @@ function FaultCard({
     >
       <div className="flex items-center justify-between gap-2">
         <p className="text-sm font-bold text-gray-100 truncate">{fault.customerName}</p>
-        {isCarryover ? (
+        {waitDateStyle ? (
           <span
-            className="text-[10px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/35 rounded-md px-1.5 py-0.5 shrink-0 tabular-nums"
-            title={tr('عطل مرحّل من تاريخ سابق', 'Dérangement reporté d’une date antérieure')}
+            className="text-[10px] font-bold rounded-md px-1.5 py-0.5 shrink-0 tabular-nums border"
+            style={{
+              color: waitDateStyle.textColor,
+              backgroundColor: waitDateStyle.bgColor,
+              borderColor: waitDateStyle.borderColor,
+            }}
+            title={
+              waitDateStyle.isOverAverage
+                ? tr('تجاوز متوسط مدة الانتظار', "Dépasse le délai moyen d'attente")
+                : tr('مدة الانتظار مقارنة بالمتوسط', 'Attente comparée à la moyenne')
+            }
           >
-            {tr(`سابق · ${dateLabel}`, `Antérieur · ${dateLabel}`)}
+            {isCarryover ? tr(`سابق · ${dateLabel}`, `Antérieur · ${dateLabel}`) : dateLabel}
           </span>
         ) : (
-          <span className="text-[10px] text-gray-500 shrink-0 tabular-nums">{dateLabel}</span>
+          <span className="text-[10px] text-gray-400 shrink-0 tabular-nums">{dateLabel}</span>
         )}
       </div>
 
@@ -271,15 +287,7 @@ function FaultCard({
               {tr('الفعلي:', 'Réel :')} {fault.actualFaultType}
             </span>
           )}
-          {typeof fault.signalDbm === 'number' && (
-            <span
-              dir="ltr"
-              className="text-[10px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-md px-2 py-0.5 inline-flex items-center gap-1 tabular-nums"
-            >
-              <Signal size={10} />
-              {fault.signalDbm} dBm
-            </span>
-          )}
+          <SignalBadge fault={fault} compact />
           {workMs !== null && (
             <span
               className={`text-[10px] font-bold rounded-md px-2 py-0.5 inline-flex items-center gap-1 tabular-nums border ${
@@ -662,6 +670,7 @@ export function FaultsPage({
   }, []);
 
   const todayStart = startOfToday();
+  const waitStats = useMemo(() => computeAverageWaitStats(faults), [faults]);
 
   const resolvedFaults = useMemo(
     () =>
@@ -1027,6 +1036,7 @@ export function FaultsPage({
               area={area}
               pbo={pbo}
               todayStart={todayStart}
+              avgWaitMs={waitStats.avgWaitMs}
               onOpenDetail={() => {
                 setSelectedLine(null);
                 setSelectedFault(f);

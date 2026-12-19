@@ -12,7 +12,6 @@ import {
   X,
   CheckCircle2,
   History,
-  Signal,
   Send,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
@@ -39,6 +38,7 @@ import {
 import { loadSearchOptions, saveSearchOptions, getDatePresetLabel, type SearchUiOptions } from '../lib/searchPrefs';
 import { SearchSettingsSheet } from '../components/SearchSettingsSheet';
 import { CallButton } from '../components/CallButton';
+import { SignalBadge } from '../components/SignalBadge';
 import { PageHeader } from '../components/PageHeader';
 import { PhotoViewer } from '../components/PhotoViewer';
 import { FaultDetailView, LineHistoryView, type LineTarget } from '../components/RecordDetailSheets';
@@ -731,15 +731,7 @@ export function SearchPage({
                                 <p className="text-[11px] text-cyan-400">{hit.fault.actualFaultType || hit.fault.faultType}</p>
                               )
                             )}
-                            {typeof hit.fault.signalDbm === 'number' && (
-                              <span
-                                dir="ltr"
-                                className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded px-1.5 py-0.5 tabular-nums"
-                              >
-                                <Signal size={10} />
-                                {hit.fault.signalDbm} dBm
-                              </span>
-                            )}
+                            <SignalBadge fault={hit.fault} compact />
                             {getActiveTransfer(hit.fault) && (
                               <span className="inline-flex items-center gap-1 text-[10px] font-bold text-sky-300 bg-sky-500/15 border border-sky-500/30 rounded px-1.5 py-0.5">
                                 <Send size={9} />

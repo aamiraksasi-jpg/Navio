@@ -2,6 +2,15 @@ import { normalizePhone, toAsciiDigits } from './smartSearch';
 import { today, uid } from './repo';
 import type { Fault, ScanRecord, ScanSheet, ScanSheetStatus } from './types';
 import { pickLang, type AppLang } from './i18n';
+import {
+  NAVIO_SCAN_EXTRACTION_PROMPT,
+  normalizeAddressVerbatim,
+  normalizeLandlineValue,
+  normalizeMobileItem,
+  normalizeScanDateValue,
+} from './scanPrompt.ts';
+
+export { NAVIO_SCAN_EXTRACTION_PROMPT };
 
 export const CHATGPT_FORMAT_EXAMPLE = `{
   "format": "NAVIO_SCAN",
@@ -21,50 +30,12 @@ export const CHATGPT_FORMAT_EXAMPLE = `{
   ]
 }`;
 
-export const CHATGPT_PROMPT_TEMPLATE = `استخرج بيانات الأعطال من هذه الورقة أو الجدول وأرجع النتيجة بصيغة JSON فقط بدون أي نص إضافي خارج JSON، مع الالتزام التام بالقواعد التالية:
-1) الصيغة الثابتة:
-{
-  "format": "NAVIO_SCAN",
-  "version": 1,
-  "records": [
-    {
-      "date": "YYYY-MM-DD أو null",
-      "time": "HH:mm أو null",
-      "landline": "رقم الهاتف الثابت من 9 أرقام مع الصفر الأول",
-      "name": "اسم صاحب الخط كما ظهر",
-      "address": "العنوان حرفياً كما ظهر أو null",
-      "mobiles": ["أرقام الجوال من 10 أرقام مع الصفر الأول"]
-    }
-  ]
-}
-2) تجاهل عمود ETAT DERGT بالكامل بما فيه SOUDER وأي علامات فيه.
-3) لا تخمّن التواريخ: إذا كان التاريخ غائباً تماماً ضعه null، وإذا كان مكتوباً لكنه ناقص اكتبه كما هو أو اتركه غير مكتمل. أضف time فقط إذا كانت الساعة واضحة.
-4) انقل address كما ظهر حرفياً ولا تفسّر أو تفصل رموز الحي أو PBO.
-5) لا تخترع أي معلومات غير موجودة ولا تضف أي حقول إضافية.`;
-
-export const CHATGPT_PROMPT_TEMPLATE_FR = `Extrais les données de dérangements depuis cette feuille ou ce tableau et retourne UNIQUEMENT un JSON valide (aucun texte hors JSON), en respectant strictement ces règles :
-1) Format fixe :
-{
-  "format": "NAVIO_SCAN",
-  "version": 1,
-  "records": [
-    {
-      "date": "YYYY-MM-DD ou null",
-      "time": "HH:mm ou null",
-      "landline": "Numéro fixe à 9 chiffres avec le 0 initial",
-      "name": "Nom de l'abonné tel qu'écrit",
-      "address": "Adresse littérale telle qu'écrite ou null",
-      "mobiles": ["Numéros mobiles à 10 chiffres avec le 0 initial"]
-    }
-  ]
-}
-2) Ignore complètement la colonne ETAT DERGT y compris SOUDER et toute annotation dedans.
-3) Ne devine jamais les dates : si la date est totalement absente mets null ; si elle est écrite mais incomplète laisse-la telle quelle ou incomplète. Ajoute time uniquement si l'heure est claire.
-4) Copie address littéralement sans interpréter ni séparer les codes de zone ou PBO.
-5) N'invente aucune information et n'ajoute aucun champ supplémentaire.`;
+export const CHATGPT_PROMPT_TEMPLATE = NAVIO_SCAN_EXTRACTION_PROMPT;
+export const CHATGPT_PROMPT_TEMPLATE_FR = NAVIO_SCAN_EXTRACTION_PROMPT;
 
 export function getChatGptPromptTemplate(lang: AppLang = 'ar'): string {
-  return lang === 'fr' ? CHATGPT_PROMPT_TEMPLATE_FR : CHATGPT_PROMPT_TEMPLATE;
+  void lang;
+  return NAVIO_SCAN_EXTRACTION_PROMPT;
 }
 
 /**
@@ -139,44 +110,13 @@ export function parseScanDate(
   raw: unknown,
   scanDate: string
 ): { date: string; incompleteDate: boolean } {
-  if (raw === null || raw === undefined) {
+  const res = normalizeScanDateValue(raw);
+  if (res.wasAbsent) {
     return { date: scanDate, incompleteDate: false };
   }
-  if (typeof raw !== 'string') {
-    return { date: '', incompleteDate: true };
+  if (res.date !== null) {
+    return { date: res.date, incompleteDate: false };
   }
-  const trimmed = toAsciiDigits(raw).trim();
-  if (trimmed === '') {
-    return { date: scanDate, incompleteDate: false };
-  }
-
-  // Strict YYYY-MM-DD
-  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
-  if (isoMatch) {
-    const y = Number(isoMatch[1]);
-    const m = Number(isoMatch[2]);
-    const d = Number(isoMatch[3]);
-    if (isValidCalendarDate(y, m, d)) {
-      const pad = (n: number) => String(n).padStart(2, '0');
-      return { date: `${y}-${pad(m)}-${pad(d)}`, incompleteDate: false };
-    }
-    return { date: '', incompleteDate: true };
-  }
-
-  // Strict complete DD/MM/YYYY or DD-MM-YYYY
-  const dmyMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(trimmed);
-  if (dmyMatch) {
-    const d = Number(dmyMatch[1]);
-    const m = Number(dmyMatch[2]);
-    const y = Number(dmyMatch[3]);
-    if (isValidCalendarDate(y, m, d)) {
-      const pad = (n: number) => String(n).padStart(2, '0');
-      return { date: `${y}-${pad(m)}-${pad(d)}`, incompleteDate: false };
-    }
-    return { date: '', incompleteDate: true };
-  }
-
-  // Anything partial or incomplete is left empty (never guessed)
   return { date: '', incompleteDate: true };
 }
 
@@ -301,12 +241,67 @@ export function parseNavioScanJson(
     }
 
     // Explicitly extract ONLY allowed fields; ETAT DERGT / SOUDER / extra keys are discarded.
-    const { date, incompleteDate } = parseScanDate(r.date, scanDate);
+    const fieldMeta: ScanRecord['fieldMeta'] = {};
+
+    const dateNorm = normalizeScanDateValue(r.date);
+    const date = dateNorm.wasAbsent ? scanDate : (dateNorm.date ?? '');
+    const incompleteDate = dateNorm.needsReview;
+    if (dateNorm.needsReview) {
+      fieldMeta.date = {
+        status: 'ambiguous',
+        ...(dateNorm.originalText ? { originalText: dateNorm.originalText } : {}),
+      };
+    }
+
     const time = parseScanTime(r.time);
-    const landline = normalizeLandline(r.landline);
+
+    const landlineNorm = normalizeLandlineValue(r.landline);
+    const landline = landlineNorm.value;
+    if (landlineNorm.reconstructed) {
+      fieldMeta.landline = {
+        status: 'reconstructed',
+        ...(landlineNorm.originalText ? { originalText: landlineNorm.originalText } : {}),
+      };
+    } else if (landlineNorm.needsReview) {
+      fieldMeta.landline = {
+        status: 'ambiguous',
+        ...(landlineNorm.originalText ? { originalText: landlineNorm.originalText } : {}),
+      };
+    }
+
     const name = typeof r.name === 'string' ? r.name.trim() : '';
-    const address = typeof r.address === 'string' ? r.address.trim() : '';
-    const mobiles = normalizeMobilesList(r.mobiles);
+    // Preserve address 100% verbatim (never trimmed or modified)
+    const address = normalizeAddressVerbatim(r.address) ?? '';
+
+    const rawMobItems: unknown[] = Array.isArray(r.mobiles)
+      ? r.mobiles
+      : typeof r.mobiles === 'string' && r.mobiles.trim() !== ''
+        ? r.mobiles.split(/[/,،;\n]+/)
+        : [];
+    const mobiles: string[] = [];
+    const seenMobiles = new Set<string>();
+    let mobileReconstructed = false;
+    let mobileNeedsReview = false;
+    for (const item of rawMobItems) {
+      const mNorm = normalizeMobileItem(item);
+      if (mNorm.missing || !mNorm.value) continue;
+      if (mNorm.reconstructed) mobileReconstructed = true;
+      if (mNorm.needsReview) mobileNeedsReview = true;
+      if (seenMobiles.has(mNorm.value)) continue;
+      seenMobiles.add(mNorm.value);
+      mobiles.push(mNorm.value);
+    }
+    if (mobileNeedsReview) {
+      fieldMeta.mobiles = {
+        status: 'ambiguous',
+        originalText: rawMobItems.map((m) => String(m ?? '')).join(' / ') || undefined,
+      };
+    } else if (mobileReconstructed) {
+      fieldMeta.mobiles = {
+        status: 'reconstructed',
+        originalText: rawMobItems.map((m) => String(m ?? '')).join(' / '),
+      };
+    }
 
     records.push({
       id: uid(),
@@ -317,6 +312,7 @@ export function parseNavioScanJson(
       address,
       mobiles,
       ...(incompleteDate ? { incompleteDate: true } : {}),
+      ...(Object.keys(fieldMeta).length > 0 ? { fieldMeta } : {}),
     });
   }
 
@@ -573,11 +569,13 @@ export function parseAiScanRecords(
     const fieldMeta: ScanRecord['fieldMeta'] = {};
 
     const rawDate = raw.date ?? null;
-    const { date, incompleteDate } = parseScanDate(rawDate, scanDate);
-    if (incompleteDate && typeof rawDate === 'string' && rawDate.trim()) {
+    const dateNorm = normalizeScanDateValue(rawDate);
+    const date = dateNorm.wasAbsent ? scanDate : (dateNorm.date ?? '');
+    const incompleteDate = dateNorm.needsReview;
+    if (dateNorm.needsReview) {
       fieldMeta.date = {
         status: 'ambiguous',
-        originalText: rawDate.trim(),
+        ...(dateNorm.originalText ? { originalText: dateNorm.originalText } : {}),
         sourceImageIndex,
       };
     } else if (unclearSet.has('date')) {
@@ -586,50 +584,58 @@ export function parseAiScanRecords(
 
     const time = parseScanTime(raw.time);
 
-    const rawLandlineStr = typeof raw.landline === 'string' ? raw.landline.trim() : '';
-    const rawLandlineDigits = normalizePhone(rawLandlineStr);
-    const landline = normalizeLandline(rawLandlineStr);
-    const landlineReconstructed =
-      rawLandlineDigits.length === 8 && !rawLandlineDigits.startsWith('0') && landline.length === 9;
-
-    if (landlineReconstructed) {
+    const landlineNorm = normalizeLandlineValue(raw.landline);
+    const landline = landlineNorm.value;
+    if (landlineNorm.reconstructed) {
       fieldMeta.landline = {
         status: 'reconstructed',
-        originalText: rawLandlineStr,
+        ...(landlineNorm.originalText ? { originalText: landlineNorm.originalText } : {}),
         sourceImageIndex,
       };
-    } else if (!isValidLandline(landline)) {
+    } else if (landlineNorm.needsReview) {
       fieldMeta.landline = {
-        status: rawLandlineStr ? 'ambiguous' : 'missing',
-        originalText: rawLandlineStr || undefined,
+        status: 'ambiguous',
+        ...(landlineNorm.originalText ? { originalText: landlineNorm.originalText } : {}),
+        sourceImageIndex,
+      };
+    } else if (landlineNorm.missing) {
+      fieldMeta.landline = {
+        status: 'missing',
         sourceImageIndex,
       };
     } else if (unclearSet.has('landline')) {
       fieldMeta.landline = {
         status: 'ambiguous',
-        originalText: rawLandlineStr || undefined,
+        originalText: landline || undefined,
         sourceImageIndex,
       };
     }
 
     const rawMobArray = Array.isArray(raw.mobiles) ? raw.mobiles : [];
-    const mobiles = normalizeMobilesList(rawMobArray);
-    const mobileHadLeadingZeroAdded = rawMobArray.some((m) => {
-      const digits = normalizePhone(m);
-      return digits.length === 9 && /^[567]/.test(digits);
-    });
-    const hasInvalidMobile = mobiles.some((m) => !isValidMobile(m));
+    const mobiles: string[] = [];
+    const seenMobiles = new Set<string>();
+    let mobileHadLeadingZeroAdded = false;
+    let mobileNeedsReview = false;
+    for (const item of rawMobArray) {
+      const mNorm = normalizeMobileItem(item);
+      if (mNorm.missing || !mNorm.value) continue;
+      if (mNorm.reconstructed) mobileHadLeadingZeroAdded = true;
+      if (mNorm.needsReview) mobileNeedsReview = true;
+      if (seenMobiles.has(mNorm.value)) continue;
+      seenMobiles.add(mNorm.value);
+      mobiles.push(mNorm.value);
+    }
 
-    if (mobileHadLeadingZeroAdded) {
-      fieldMeta.mobiles = {
-        status: 'reconstructed',
-        originalText: rawMobArray.join(' / '),
-        sourceImageIndex,
-      };
-    } else if (hasInvalidMobile || unclearSet.has('mobiles')) {
+    if (mobileNeedsReview || unclearSet.has('mobiles')) {
       fieldMeta.mobiles = {
         status: 'ambiguous',
-        originalText: rawMobArray.join(' / ') || undefined,
+        originalText: rawMobArray.map((m) => String(m ?? '')).join(' / ') || undefined,
+        sourceImageIndex,
+      };
+    } else if (mobileHadLeadingZeroAdded) {
+      fieldMeta.mobiles = {
+        status: 'reconstructed',
+        originalText: rawMobArray.map((m) => String(m ?? '')).join(' / '),
         sourceImageIndex,
       };
     }
@@ -641,7 +647,8 @@ export function parseAiScanRecords(
       fieldMeta.name = { status: 'ambiguous', originalText: name, sourceImageIndex };
     }
 
-    const address = typeof raw.address === 'string' ? raw.address.trim() : '';
+    // Preserve address 100% verbatim (never trimmed or modified)
+    const address = normalizeAddressVerbatim(raw.address) ?? '';
     if (address && unclearSet.has('address')) {
       fieldMeta.address = { status: 'ambiguous', originalText: address, sourceImageIndex };
     }

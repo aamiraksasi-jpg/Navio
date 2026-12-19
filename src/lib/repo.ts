@@ -1,5 +1,23 @@
 import { getAll, get, put, remove, bulkPut, clearAll } from './db';
-import type { Customer, Fault, Visit, Neighborhood, FaultType, FaultStatus, VisitStatus, Photo, Schema, Area, Pbo, ScanSheet } from './types';
+import {
+  loadIgnoredSuggestions,
+  loadMergeRules,
+  normalizeAreaKey,
+  sanitizeIgnoredSuggestions,
+  saveIgnoredSuggestions,
+  saveMergeRules,
+} from './areaPboRules';
+import { appendSignalMeasurement, sanitizeSignalHistory } from './signalAndWait';
+import { LANGUAGE_STORAGE_KEY, type AppLang } from './i18n';
+import { loadBackupReminderState, saveBackupReminderState, type BackupReminderState } from './backupReminder';
+import { loadSearchOptions, saveSearchOptions, type SearchUiOptions } from './searchPrefs';
+import {
+  loadDriveBackupSettings,
+  saveDriveBackupSettings,
+  sanitizeDriveBackupSettings,
+  type DriveBackupSettings,
+} from './googleDriveService';
+import type { Customer, Fault, Visit, Neighborhood, FaultType, FaultStatus, VisitStatus, Photo, Schema, Area, Pbo, ScanSheet, MergeRule, IgnoredSuggestion, EntitySource } from './types';
 
 export function uid(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -32,6 +50,14 @@ export interface BackupData {
     areas?: Area[];
     pbos?: Pbo[];
     scanSheets?: ScanSheet[];
+    mergeRules?: MergeRule[];
+    ignoredSuggestions?: IgnoredSuggestion[];
+    settings?: {
+      lang?: AppLang;
+      backupReminder?: BackupReminderState;
+      searchPrefs?: SearchUiOptions;
+      driveBackupSettings?: DriveBackupSettings;
+    };
   };
 }
 
@@ -53,9 +79,25 @@ export const deleteCustomer = (id: string) => remove('customers', id);
 // Old records stored photos as photosBefore/photosAfter; normalize them into the
 // single photos list so legacy data is preserved and never duplicated.
 export function normalizeFault(f: Fault): Fault {
-  if (f.photos) return f;
-  const legacy = [...((f as Partial<Fault> & { photosBefore?: Photo[] }).photosBefore ?? []), ...((f as Partial<Fault> & { photosAfter?: Photo[] }).photosAfter ?? [])];
-  return { ...f, photos: legacy };
+  const legacy = f.photos
+    ? f.photos
+    : [
+        ...((f as Partial<Fault> & { photosBefore?: Photo[] }).photosBefore ?? []),
+        ...((f as Partial<Fault> & { photosAfter?: Photo[] }).photosAfter ?? []),
+      ];
+  const validSignalDbm =
+    typeof f.signalDbm === 'number' && Number.isFinite(f.signalDbm) ? f.signalDbm : undefined;
+  const cleanHistory = sanitizeSignalHistory(f.signalHistory);
+  if (f.photos && validSignalDbm === f.signalDbm && cleanHistory === f.signalHistory) {
+    return f;
+  }
+  const { signalHistory: _oldHist, signalDbm: _oldDbm, ...rest } = f; // eslint-disable-line @typescript-eslint/no-unused-vars
+  return {
+    ...rest,
+    photos: legacy,
+    ...(validSignalDbm !== undefined ? { signalDbm: validSignalDbm } : {}),
+    ...(cleanHistory ? { signalHistory: cleanHistory } : {}),
+  };
 }
 
 // ---------- Faults ----------
@@ -102,13 +144,33 @@ export const deleteNeighborhood = (id: string) => remove('neighborhoods', id);
 
 // ---------- Areas (neighborhood shortcuts) ----------
 export const listAreas = () => getAll('areas');
-export const saveArea = async (code: string, id?: string): Promise<Area> => {
+export interface EntitySourceMeta {
+  source?: EntitySource;
+  sourceSheetId?: string;
+  sourceSheetDate?: string;
+}
+
+export const saveArea = async (code: string, id?: string, meta?: EntitySourceMeta): Promise<Area> => {
   const trimmed = code.trim();
   const existing = await listAreas();
-  const dup = existing.find((a) => a.code.toLowerCase() === trimmed.toLowerCase() && a.id !== id);
+  const dup = existing.find((a) => normalizeAreaKey(a.code) === normalizeAreaKey(trimmed) && a.id !== id);
   if (dup) throw new Error('duplicate');
+  const prev = id ? existing.find((a) => a.id === id) : undefined;
   const now = Date.now();
-  const record: Area = { id: id ?? uid(), code: trimmed, createdAt: existing.find((a) => a.id === id)?.createdAt ?? now, updatedAt: now };
+  const record: Area = {
+    ...(prev ?? {}),
+    id: id ?? uid(),
+    code: trimmed,
+    source: meta?.source ?? prev?.source ?? 'manual',
+    ...(meta?.sourceSheetId ?? prev?.sourceSheetId
+      ? { sourceSheetId: meta?.sourceSheetId ?? prev?.sourceSheetId }
+      : {}),
+    ...(meta?.sourceSheetDate ?? prev?.sourceSheetDate
+      ? { sourceSheetDate: meta?.sourceSheetDate ?? prev?.sourceSheetDate }
+      : {}),
+    createdAt: prev?.createdAt ?? now,
+    updatedAt: now,
+  };
   await put('areas', record);
   return record;
 };
@@ -126,19 +188,34 @@ export const deleteArea = async (id: string): Promise<boolean> => {
 // ---------- PBO boxes ----------
 export const listPbos = () => getAll('pbos');
 export const getPbo = (id: string) => get('pbos', id);
-export const savePbo = async (areaId: string, number: string, capacity: number, id?: string): Promise<Pbo> => {
+export const savePbo = async (
+  areaId: string,
+  number: string,
+  capacity: number,
+  id?: string,
+  meta?: EntitySourceMeta
+): Promise<Pbo> => {
   const trimmed = number.trim();
   if (!areaId) throw new Error('no-area');
   const existing = await listPbos();
   const dup = existing.find((p) => p.areaId === areaId && p.number === trimmed && p.id !== id);
   if (dup) throw new Error('duplicate');
+  const prev = id ? existing.find((p) => p.id === id) : undefined;
   const now = Date.now();
   const record: Pbo = {
+    ...(prev ?? {}),
     id: id ?? uid(),
     areaId,
     number: trimmed,
     capacity: capacity === 16 ? 16 : 8,
-    createdAt: existing.find((p) => p.id === id)?.createdAt ?? now,
+    source: meta?.source ?? prev?.source ?? 'manual',
+    ...(meta?.sourceSheetId ?? prev?.sourceSheetId
+      ? { sourceSheetId: meta?.sourceSheetId ?? prev?.sourceSheetId }
+      : {}),
+    ...(meta?.sourceSheetDate ?? prev?.sourceSheetDate
+      ? { sourceSheetDate: meta?.sourceSheetDate ?? prev?.sourceSheetDate }
+      : {}),
+    createdAt: prev?.createdAt ?? now,
     updatedAt: now,
   };
   await put('pbos', record);
@@ -250,6 +327,12 @@ export const completeFaultWork = async (id: string, extras?: CompleteFaultExtras
 
   const transfers = fault.transfers?.map((t) => (t.returnedAt ? t : { ...t, returnedAt: now }));
 
+  const hasSignalUpdate =
+    typeof extras?.signalDbm === 'number' && Number.isFinite(extras.signalDbm);
+  const signalPatch = hasSignalUpdate
+    ? appendSignalMeasurement(fault, extras!.signalDbm!, now)
+    : {};
+
   await put('faults', {
     ...fault,
     status: 'completed',
@@ -257,9 +340,7 @@ export const completeFaultWork = async (id: string, extras?: CompleteFaultExtras
     ...(hasSessions ? { workSessions: sessions, workDurationMs, durationMinutes } : {}),
     ...(transfers ? { transfers } : {}),
     ...(extras?.actualFaultType?.trim() ? { actualFaultType: extras.actualFaultType.trim() } : {}),
-    ...(typeof extras?.signalDbm === 'number' && !Number.isNaN(extras.signalDbm)
-      ? { signalDbm: extras.signalDbm }
-      : {}),
+    ...signalPatch,
     ...(extras?.solution?.trim() ? { solution: extras.solution.trim() } : {}),
     ...(extras?.completionNotes?.trim() ? { completionNotes: extras.completionNotes.trim() } : {}),
     updatedAt: now,
@@ -449,11 +530,39 @@ export async function exportBackup(): Promise<Blob> {
     photos[id] = await blobToBase64(blob);
   }
 
+  const mergeRules = loadMergeRules();
+  const ignoredSuggestions = loadIgnoredSuggestions();
+  let lang: AppLang | undefined;
+  try {
+    const rawLang = typeof window !== 'undefined' ? window.localStorage.getItem(LANGUAGE_STORAGE_KEY) : null;
+    if (rawLang === 'ar' || rawLang === 'fr') lang = rawLang;
+  } catch {
+    // Ignore storage access errors
+  }
+  const settings: NonNullable<BackupData['data']['settings']> = {
+    ...(lang ? { lang } : {}),
+    backupReminder: loadBackupReminderState(),
+    searchPrefs: loadSearchOptions(),
+    driveBackupSettings: loadDriveBackupSettings(),
+  };
+
   const backup: BackupData = {
     app: 'fibernexa',
     version: DB_VERSION_TAG,
     exportedAt: Date.now(),
-    data: { customers, faults, visits, neighborhoods, faultTypes, areas, pbos, scanSheets },
+    data: {
+      customers,
+      faults,
+      visits,
+      neighborhoods,
+      faultTypes,
+      areas,
+      pbos,
+      scanSheets,
+      mergeRules,
+      ignoredSuggestions,
+      settings,
+    },
   };
   return new Blob([JSON.stringify({ ...backup, photos })], { type: 'application/json' });
 }
@@ -484,6 +593,13 @@ export async function restoreBackup(file: File): Promise<void> {
   const rawAreas = asArray<Area>(parsed.data.areas);
   const rawPbos = asArray<Pbo>(parsed.data.pbos);
   const rawScanSheets = asArray<ScanSheet>(parsed.data.scanSheets);
+  const hasMergeRules = parsed.data.mergeRules !== undefined && parsed.data.mergeRules !== null;
+  const rawMergeRules = hasMergeRules ? asArray<MergeRule>(parsed.data.mergeRules) : null;
+  const hasIgnoredSuggestions =
+    parsed.data.ignoredSuggestions !== undefined && parsed.data.ignoredSuggestions !== null;
+  const rawIgnoredSuggestions = hasIgnoredSuggestions
+    ? asArray<IgnoredSuggestion>(parsed.data.ignoredSuggestions)
+    : null;
 
   const photoBlobs = new Map<string, Blob>();
   if (parsed.photos && typeof parsed.photos === 'object') {
@@ -518,7 +634,7 @@ export async function restoreBackup(file: File): Promise<void> {
   };
 
   const revivedCustomers = rawCustomers.map(revive);
-  const revivedFaults = rawFaults.map(revive);
+  const revivedFaults = rawFaults.map(revive).map(normalizeFault);
   const revivedNeighborhoods = rawNeighborhoods.map(revive);
 
   await clearAll();
@@ -534,6 +650,65 @@ export async function restoreBackup(file: File): Promise<void> {
     bulkPut('pbos', rawPbos),
     bulkPut('scanSheets', rawScanSheets),
   ]);
+
+  if (rawMergeRules) {
+    const validRules = rawMergeRules.filter(
+      (item): item is MergeRule =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        (item.kind === 'area' || item.kind === 'pbo') &&
+        typeof item.id === 'string' &&
+        typeof item.oldKey === 'string' &&
+        typeof item.oldName === 'string' &&
+        typeof item.targetId === 'string' &&
+        typeof item.targetName === 'string'
+    );
+    saveMergeRules(validRules);
+  }
+
+  if (rawIgnoredSuggestions) {
+    saveIgnoredSuggestions(sanitizeIgnoredSuggestions(rawIgnoredSuggestions));
+  }
+
+  if (parsed.data.settings && typeof parsed.data.settings === 'object') {
+    const s = parsed.data.settings;
+    if (s.lang === 'ar' || s.lang === 'fr') {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(LANGUAGE_STORAGE_KEY, s.lang);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    if (s.backupReminder && typeof s.backupReminder === 'object') {
+      const br = s.backupReminder as Partial<BackupReminderState>;
+      const current = loadBackupReminderState();
+      const validInterval =
+        br.intervalDays === 1 ||
+        br.intervalDays === 3 ||
+        br.intervalDays === 7 ||
+        br.intervalDays === 14 ||
+        br.intervalDays === 30
+          ? br.intervalDays
+          : current.intervalDays;
+      saveBackupReminderState({
+        ...current,
+        enabled: typeof br.enabled === 'boolean' ? br.enabled : current.enabled,
+        intervalDays: validInterval,
+        systemNotificationsEnabled:
+          typeof br.systemNotificationsEnabled === 'boolean'
+            ? br.systemNotificationsEnabled
+            : current.systemNotificationsEnabled,
+      });
+    }
+    if (s.searchPrefs && typeof s.searchPrefs === 'object') {
+      saveSearchOptions(s.searchPrefs as SearchUiOptions);
+    }
+    if (s.driveBackupSettings && typeof s.driveBackupSettings === 'object') {
+      saveDriveBackupSettings(sanitizeDriveBackupSettings(s.driveBackupSettings));
+    }
+  }
 }
 
 export type { Schema };

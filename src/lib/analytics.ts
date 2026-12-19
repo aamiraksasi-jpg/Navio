@@ -1,5 +1,10 @@
 import { createRecordResolvers, normalizePhone, toAsciiDigits } from './smartSearch';
 import {
+  computeAverageWaitStats,
+  getSignalStyle,
+  type WaitStats,
+} from './signalAndWait';
+import {
   getActiveTransfer,
   getFaultResolutionInfo,
   getTotalServiceDurationMs,
@@ -359,6 +364,7 @@ export interface SmartAnalyticsResult {
     avgPendingAgeMs: number | null;
     oldestPending: PendingBacklogItem | null;
   };
+  waitStats: WaitStats;
   faultAnalysis: {
     scope: AnalysisScope;
     scopeFaultsCount: number;
@@ -749,8 +755,9 @@ export function computeSmartAnalytics(
         worstDbm = f.signalDbm;
         worstFault = f;
       }
-      if (f.signalDbm >= -22) strongCount += 1;
-      else if (f.signalDbm > -25) moderateCount += 1;
+      const quality = getSignalStyle(f.signalDbm).quality;
+      if (quality === 'good') strongCount += 1;
+      else if (quality === 'moderate') moderateCount += 1;
       else weakFaults.push(f);
     }
 
@@ -1036,6 +1043,7 @@ export function computeSmartAnalytics(
       avgPendingAgeMs,
       oldestPending: pendingItems[0] ?? null,
     },
+    waitStats: computeAverageWaitStats(faults, nowMs),
     faultAnalysis: {
       scope: analysisScope,
       scopeFaultsCount: scopeFaults.length,

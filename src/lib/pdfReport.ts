@@ -10,7 +10,6 @@ import {
   isPdfMagicValid,
   savePdfOnAndroidNative,
 } from './nativePdfSave';
-import { createRecordResolvers } from './smartSearch';
 import { getFaultResolutionInfo, type FaultOutcomeKind } from './timeTracking';
 import type { Area, Fault, Pbo } from './types';
 
@@ -112,12 +111,11 @@ function buildPdfFilename(period: PeriodRange): string {
  */
 export function buildFrenchPdfReportModel(
   faults: Fault[],
-  areas: Area[],
-  pbos: Pbo[],
+  _areas: Area[],
+  _pbos: Pbo[],
   period: PeriodRange,
   nowMs = Date.now()
 ): FrenchPdfReportModel {
-  const resolvers = createRecordResolvers(areas, pbos);
   const { start, end } = period;
 
   let reportedInPeriodCount = 0;
@@ -171,11 +169,7 @@ export function buildFrenchPdfReportModel(
       continue;
     }
 
-    const { area, pbo } = resolvers.resolveFaultLinks(fault);
-    const areaPart = area?.code || fault.address.trim();
-    const pboRaw = pbo?.number || fault.pboNumber.trim();
-    const pboPart = pboRaw ? `PBO ${pboRaw}` : '';
-    const adresse = [areaPart, pboPart].filter(Boolean).join(' · ') || '—';
+    const adresse = fault.address ?? '';
 
     const mobiles = [fault.phone, ...(fault.extraPhones ?? [])]
       .map((m) => m?.trim())

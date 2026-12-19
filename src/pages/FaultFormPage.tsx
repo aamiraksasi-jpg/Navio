@@ -5,7 +5,14 @@ import { PhotoPicker } from '../components/PhotoPicker';
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
 import { formatShortDateLocalized } from '../lib/i18n';
-import { saveFault, saveFaultType, deleteFaultType } from '../lib/repo';
+import { listAreas, listPbos, saveFault, saveFaultType, deleteFaultType } from '../lib/repo';
+import { ensureLinksForFaultSave } from '../lib/areaPboMerge';
+import {
+  appendSignalMeasurement,
+  formatSignalDbm,
+  getSignalSummary,
+  normalizeSignalInput,
+} from '../lib/signalAndWait';
 import {
   buildLineProfiles,
   findFaultsByLandline,
@@ -13,6 +20,7 @@ import {
   toAsciiDigits,
   type LineOwnerSuggestion,
 } from '../lib/smartSearch';
+import { SignalBadge } from '../components/SignalBadge';
 import type { Fault, FaultStatus, Photo } from '../lib/types';
 
 interface FaultFormPageProps {
@@ -126,7 +134,7 @@ function TypeManagerInline() {
 }
 
 export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormPageProps) {
-  const { faultTypes, areas, pbos, faults, customers } = useData();
+  const { faultTypes, areas, pbos, faults, customers, mergeRules } = useData();
   const { lang, t, tr } = useLanguage();
   const seed = initial ?? prefill;
 
@@ -152,7 +160,6 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
     Boolean(
       initial &&
         (initial.actualFaultType ||
-          typeof initial.signalDbm === 'number' ||
           initial.solution ||
           initial.completionNotes)
     )
@@ -162,6 +169,8 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
     return id ? (areas.find((a) => a.id === id)?.code ?? '') : '';
   });
   const [areaFocused, setAreaFocused] = useState(false);
+  const [areaTouched, setAreaTouched] = useState(() => Boolean(seed?.areaId));
+  const [pboTouched, setPboTouched] = useState(() => Boolean(seed?.pboId));
   const [suggestSource, setSuggestSource] = useState<'name' | 'landline' | null>(null);
   const areaBlurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suggestBlurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -225,6 +234,8 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
       address: p.address || f.address,
     }));
     if (p.areaCode) setAreaQuery(p.areaCode);
+    if (p.areaId) setAreaTouched(true);
+    if (p.pboId) setPboTouched(true);
     setSuggestSource(null);
   };
 
@@ -263,6 +274,8 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
 
   const pickArea = (id: string) => {
     setForm((f) => ({ ...f, areaId: id, pboId: '', pboNumber: '' }));
+    setAreaTouched(Boolean(id));
+    setPboTouched(false);
   };
 
   const submit = async () => {
@@ -277,19 +290,14 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
       );
     }
 
-    let parsedSignal: number | undefined;
-    const rawSignal = toAsciiDigits(form.signalDbm).trim().replace(',', '.');
-    if (rawSignal !== '') {
-      const n = Number(rawSignal);
-      if (!Number.isFinite(n)) {
-        next.signalDbm = tr(
-          'أدخل قيمة رقمية صحيحة للإشارة (مثال: -19.5)',
-          'Entrez une valeur numérique valide (ex : -19.5)'
-        );
-      } else {
-        parsedSignal = n;
-      }
+    const parsedSignalRes = normalizeSignalInput(form.signalDbm);
+    if (!parsedSignalRes.valid) {
+      next.signalDbm = tr(
+        'أدخل قيمة رقمية صحيحة للإشارة (مثال: -17 أو 17)',
+        'Entrez une valeur numérique valide (ex : -17 ou 17)'
+      );
     }
+    const parsedSignal = parsedSignalRes.value;
 
     setErrors(next);
     if (Object.keys(next).length > 0) return;
@@ -342,6 +350,29 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
         completedAt = initial?.status === 'completed' && initial?.completedAt ? initial.completedAt : now;
       }
 
+      const [latestAreas, latestPbos] = await Promise.all([listAreas(), listPbos()]);
+      const links = await ensureLinksForFaultSave({
+        address: form.address.trim(),
+        areaId: form.areaId || undefined,
+        pboId: form.pboId || undefined,
+        pboNumber: selectedPbo?.number ?? form.pboNumber,
+        landline: form.phone2.trim(),
+        explicitAreaSelection: areaTouched && Boolean(form.areaId),
+        explicitPboSelection: pboTouched,
+        existingAreas: latestAreas,
+        existingPbos: latestPbos,
+        rules: mergeRules,
+      });
+
+      const signalPatch =
+        parsedSignal !== undefined
+          ? appendSignalMeasurement(
+              initial ?? { date: now, createdAt: now, updatedAt: now },
+              parsedSignal,
+              now
+            )
+          : { signalDbm: undefined, signalHistory: initial?.signalHistory };
+
       await saveFault({
         ...(initial ?? {}),
         customerId: form.phone2.trim(),
@@ -349,10 +380,10 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
         address: form.address.trim() || areaQuery.trim(),
         phone: form.phone.trim(),
         phone2: form.phone2.trim(),
-        pboNumber: selectedPbo?.number ?? form.pboNumber,
+        pboNumber: links.pboNumber,
         faultType: form.faultType.trim(),
         actualFaultType: form.actualFaultType.trim() || undefined,
-        signalDbm: parsedSignal,
+        ...signalPatch,
         description: form.description.trim(),
         solution: form.solution.trim() || undefined,
         completionNotes: form.completionNotes.trim() || undefined,
@@ -365,8 +396,12 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
         completedAt,
         workDurationMs,
         durationMinutes,
-        areaId: form.areaId || undefined,
-        pboId: form.pboId || undefined,
+        areaId: links.areaId,
+        pboId: links.pboId,
+        ...(links.originalAreaId ? { originalAreaId: initial?.originalAreaId ?? links.originalAreaId } : {}),
+        ...(links.originalAreaCode ? { originalAreaCode: initial?.originalAreaCode ?? links.originalAreaCode } : {}),
+        ...(links.originalPboId ? { originalPboId: initial?.originalPboId ?? links.originalPboId } : {}),
+        ...(links.originalPboNumber ? { originalPboNumber: initial?.originalPboNumber ?? links.originalPboNumber } : {}),
         ...(initial ? { id: initial.id, createdAt: initial.createdAt } : {}),
       });
       onSaved();
@@ -594,6 +629,7 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
             onChange={(e) => {
               const p = pbos.find((x) => x.id === e.target.value);
               setForm((f) => ({ ...f, pboId: e.target.value, pboNumber: p?.number ?? '' }));
+              setPboTouched(true);
             }}
             disabled={!form.areaId}
           >
@@ -695,6 +731,55 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
         </div>
       )}
 
+      <div>
+        <label className="label flex items-center gap-1.5">
+          <Signal size={13} className="text-emerald-400" />
+          {tr('قياس الإشارة (dBm) — اختياري', 'Mesure du signal (dBm) — optionnel')}
+        </label>
+        <div className="relative">
+          <input
+            className="input !pe-14 text-xs rtl:text-right ltr:text-left"
+            type="text"
+            inputMode="decimal"
+            dir="ltr"
+            value={form.signalDbm}
+            onChange={(e) => set('signalDbm')(e.target.value)}
+            onBlur={() => {
+              const parsed = normalizeSignalInput(form.signalDbm);
+              if (parsed.valid && parsed.value !== undefined && parsed.wasNegated) {
+                set('signalDbm')(formatSignalDbm(parsed.value));
+              }
+            }}
+            placeholder="-19.5"
+          />
+          <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[11px] font-extrabold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 rounded-md px-2 py-0.5">
+            dBm
+          </span>
+        </div>
+        {err('signalDbm')}
+        {(() => {
+          const preview = normalizeSignalInput(form.signalDbm);
+          if (!preview.valid || preview.value === undefined) return null;
+          const prevSummary = initial ? getSignalSummary(initial) : null;
+          return (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-gray-300">
+                {tr('القيمة المعتمدة:', 'Valeur retenue :')}{' '}
+                <strong dir="ltr" className="text-gray-100 tabular-nums">
+                  {formatSignalDbm(preview.value)} dBm
+                </strong>
+              </span>
+              <SignalBadge valueOverride={preview.value} compact showDelta={false} />
+              {prevSummary && prevSummary.latest !== preview.value && (
+                <span className="text-[10px] text-gray-400 tabular-nums" dir="ltr">
+                  ({tr('السابق:', 'Préc. :')} {formatSignalDbm(prevSummary.latest)} dBm)
+                </span>
+              )}
+            </div>
+          );
+        })()}
+      </div>
+
       <button
         type="button"
         onClick={() => setShowCompletionDetails((v) => !v)}
@@ -720,27 +805,6 @@ export function FaultFormPage({ initial, prefill, onClose, onSaved }: FaultFormP
               onChange={(e) => set('actualFaultType')(e.target.value)}
               placeholder={tr('مثال: كسر في الصندوق أو عطل Pigtail...', 'Ex : Pigtail, jarretière, coupure...')}
             />
-          </div>
-          <div>
-            <label className="label flex items-center gap-1">
-              <Signal size={12} className="text-emerald-400" />
-              {tr('قياس الإشارة', 'Mesure signal')}
-            </label>
-            <div className="relative">
-              <input
-                className="input !pe-14 text-xs rtl:text-right ltr:text-left"
-                type="text"
-                inputMode="decimal"
-                dir="ltr"
-                value={form.signalDbm}
-                onChange={(e) => set('signalDbm')(e.target.value)}
-                placeholder="-19.5"
-              />
-              <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[11px] font-extrabold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 rounded-md px-2 py-0.5">
-                dBm
-              </span>
-            </div>
-            {err('signalDbm')}
           </div>
           <div>
             <label className="label flex items-center gap-1">

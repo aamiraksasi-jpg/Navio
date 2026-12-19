@@ -28,7 +28,7 @@ import {
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
 import { copyTextToClipboard } from '../lib/clipboard';
-import { saveFault, saveScanSheet, today, uid } from '../lib/repo';
+import { listAreas, listPbos, saveFault, saveScanSheet, today, uid } from '../lib/repo';
 import {
   analyzeSheetDuplicates,
   buildFaultTimestampFromScan,
@@ -49,6 +49,7 @@ import {
 import { formatDateTime } from '../lib/timeTracking';
 import type {
   Fault,
+  IgnoredSuggestion,
   ScanFieldMeta,
   ScanNormalizedBBox,
   ScanRecord,
@@ -57,8 +58,16 @@ import type {
   ScanSheetStatus,
 } from '../lib/types';
 import { CallButton } from '../components/CallButton';
+import { OrganizationWarningsCard } from '../components/MergeModals';
 import { NavioAiScanSection, type AiScanImageItem } from '../components/NavioAiScanSection';
 import { FieldStatusTag, ScanImageInspector } from '../components/ScanFieldHelpers';
+import { enrichAndProvisionScanRecords, ensureLinksForFaultSave } from '../lib/areaPboMerge';
+import {
+  detectOrganizationWarnings,
+  resolveAreaThroughRules,
+  resolvePboThroughRules,
+  saveIgnoredSuggestions,
+} from '../lib/areaPboRules';
 import { PageHeader } from '../components/PageHeader';
 import { FaultDetailView, LineHistoryView, type LineTarget } from '../components/RecordDetailSheets';
 import { EmptyState, FaultStatusBadge } from '../components/StatusBadge';
@@ -113,8 +122,9 @@ export function ScanPage({
   onOpenPbo?: (pboId: string) => void;
   onOpenFaults?: (filter: FaultsFilter) => void;
 }) {
-  const { scanSheets, faults, areas, pbos, neighborhoods, refresh } = useData();
+  const { scanSheets, faults, areas, pbos, neighborhoods, mergeRules, ignoredSuggestions, refresh } = useData();
   const { lang, t, tr } = useLanguage();
+  const [skippedWarningKeys, setSkippedWarningKeys] = useState<Set<string>>(() => new Set());
 
   const [viewMode, setViewMode] = useState<ScanViewMode>(() =>
     initialSheetId ? 'review' : 'paste'
@@ -260,6 +270,26 @@ export function ScanPage({
     [faults]
   );
 
+  const sheetOrgWarnings = useMemo(() => {
+    const areaIds = new Set<string>();
+    for (const r of draftRecords) {
+      if (r.mergedIntoId) continue;
+      if (r.areaId) areaIds.add(r.areaId);
+      else if (r.areaCode?.trim()) {
+        const res = resolveAreaThroughRules(r.areaCode, areas, mergeRules);
+        if (res.area) areaIds.add(res.area.id);
+      }
+    }
+    if (areaIds.size === 0) {
+      return {
+        duplicatePbosSameArea: [],
+        similarAreas: [],
+        totalCount: 0,
+      };
+    }
+    return detectOrganizationWarnings(areas, pbos, areaIds, ignoredSuggestions, skippedWarningKeys);
+  }, [draftRecords, areas, pbos, mergeRules, ignoredSuggestions, skippedWarningKeys]);
+
   const sheetsWithMetrics = useMemo(
     () =>
       scanSheets.map((sheet) => ({
@@ -334,6 +364,52 @@ export function ScanPage({
     window.scrollTo({ top: 0 });
   };
 
+  const buildImportEnrichBanner = (stats: {
+    createdAreasCount: number;
+    createdPbosCount: number;
+    appliedRulesCount: number;
+    reviewFlaggedCount: number;
+  }) => {
+    const parts: string[] = [];
+    if (stats.createdAreasCount > 0) {
+      parts.push(
+        tr(
+          `إنشاء ${stats.createdAreasCount} حي جديد`,
+          `${stats.createdAreasCount} nouvelle(s) zone(s) créée(s)`
+        )
+      );
+    }
+    if (stats.createdPbosCount > 0) {
+      parts.push(
+        tr(
+          `إضافة ${stats.createdPbosCount} علبة PBO`,
+          `${stats.createdPbosCount} nouveau(x) PBO ajouté(s)`
+        )
+      );
+    }
+    if (stats.appliedRulesCount > 0) {
+      parts.push(
+        tr(
+          `تطبيق ${stats.appliedRulesCount} قاعدة دمج`,
+          `${stats.appliedRulesCount} règle(s) de fusion appliquée(s)`
+        )
+      );
+    }
+    if (stats.reviewFlaggedCount > 0) {
+      parts.push(
+        tr(
+          `${stats.reviewFlaggedCount} سجل بحاجة لمراجعة الحي`,
+          `${stats.reviewFlaggedCount} fiche(s) à vérifier (zone)`
+        )
+      );
+    }
+    if (parts.length === 0) return null;
+    return {
+      type: 'success' as const,
+      text: tr('الاستخراج التلقائي: ', 'Extraction auto : ') + parts.join(' · '),
+    };
+  };
+
   const handleReadAndImport = async () => {
     setParseError(null);
     const result = parseNavioScanJson(pasteText, today(), lang);
@@ -344,19 +420,29 @@ export function ScanPage({
 
     setBusy(true);
     try {
+      const sheetId = uid();
+      const enriched = await enrichAndProvisionScanRecords(
+        result.records,
+        areas,
+        pbos,
+        mergeRules,
+        { sheetId, sheetDate: result.scanDate }
+      );
       const now = Date.now();
       const created = await saveScanSheet({
-        id: uid(),
+        id: sheetId,
         title: result.scanDate,
         scanDate: result.scanDate,
         status: 'under_review',
-        records: result.records,
+        records: enriched.records,
         createdAt: now,
         updatedAt: now,
       });
       await refresh();
       setPasteText('');
       openSheetForReview(created);
+      const banner = buildImportEnrichBanner(enriched);
+      if (banner) setReviewBanner(banner);
     } catch {
       setParseError(
         tr(
@@ -374,13 +460,21 @@ export function ScanPage({
     scanDate: string,
     inspectionBlobs: Record<number, { blob: Blob; name: string }>
   ) => {
+    const sheetId = uid();
+    const enriched = await enrichAndProvisionScanRecords(
+      records,
+      areas,
+      pbos,
+      mergeRules,
+      { sheetId, sheetDate: scanDate }
+    );
     const now = Date.now();
     const created = await saveScanSheet({
-      id: uid(),
+      id: sheetId,
       title: `${scanDate} · AI SCAN`,
       scanDate,
       status: 'under_review',
-      records,
+      records: enriched.records,
       createdAt: now,
       updatedAt: now,
     });
@@ -398,6 +492,8 @@ export function ScanPage({
     }
     await refresh();
     openSheetForReview(created);
+    const banner = buildImportEnrichBanner(enriched);
+    if (banner) setReviewBanner(banner);
   };
 
   const handleCopyPrompt = async () => {
@@ -407,19 +503,15 @@ export function ScanPage({
   };
 
   const matchAreaRecord = (areaCode?: string) => {
-    const q = (areaCode ?? '').trim().toUpperCase();
-    if (!q) return undefined;
-    return areas.find((a) => a.code.trim().toUpperCase() === q);
+    if (!areaCode?.trim()) return undefined;
+    return resolveAreaThroughRules(areaCode, areas, mergeRules).area;
   };
 
   const matchPboRecord = (pboNumber?: string, areaId?: string) => {
-    const norm = (s: string) => s.toUpperCase().replace(/\bPBO\b/gi, '').replace(/[\s\-_]+/g, '');
-    const q = norm(pboNumber ?? '');
-    if (!q) return undefined;
-    return (
-      pbos.find((p) => (!areaId || p.areaId === areaId) && norm(p.number) === q) ??
-      pbos.find((p) => norm(p.number) === q)
-    );
+    if (!pboNumber?.trim()) return undefined;
+    const areaObj = areaId ? areas.find((a) => a.id === areaId) : undefined;
+    const candidates = areaObj ? [{ areaId: areaObj.id, areaCode: areaObj.code }] : [];
+    return resolvePboThroughRules(pboNumber, candidates, pbos, mergeRules).pbo;
   };
 
   const withEditedFieldMeta = (
@@ -711,60 +803,103 @@ export function ScanPage({
         }
       }
 
+      const sourceMeta = { sheetId: activeSheet.id, sheetDate: activeSheet.scanDate };
+      const resolvedCleanById = new Map<string, ScanRecord>();
+
       for (const target of targets) {
         const clean = normalizedById.get(target.id)!;
-        const existingFault = liveFaultByLandline.get(clean.landline);
+        const [latestAreas, latestPbos] = await Promise.all([listAreas(), listPbos()]);
+        const links = await ensureLinksForFaultSave({
+          address: clean.address,
+          areaId: clean.areaId,
+          pboId: clean.pboId,
+          pboNumber: clean.pboNumber,
+          landline: clean.landline,
+          explicitAreaSelection: clean.fieldMeta?.area?.status === 'corrected' && Boolean(clean.areaId),
+          explicitPboSelection: clean.fieldMeta?.pbo?.status === 'corrected',
+          existingAreas: latestAreas,
+          existingPbos: latestPbos,
+          rules: mergeRules,
+          sourceMeta,
+        });
+
+        const linkedClean: ScanRecord = {
+          ...clean,
+          areaId: links.areaId,
+          pboId: links.pboId,
+          pboNumber: links.pboNumber || undefined,
+          originalAreaId: clean.originalAreaId ?? links.originalAreaId,
+          originalAreaCode: clean.originalAreaCode ?? links.originalAreaCode,
+          originalPboId: clean.originalPboId ?? links.originalPboId,
+          originalPboNumber: clean.originalPboNumber ?? links.originalPboNumber,
+        };
+        resolvedCleanById.set(clean.id, linkedClean);
+
+        const existingFault = liveFaultByLandline.get(linkedClean.landline);
 
         if (existingFault) {
           const plan = planExistingFaultMerge(
             existingFault,
-            clean.name,
-            clean.address,
-            clean.mobiles
+            linkedClean.name,
+            linkedClean.address,
+            linkedClean.mobiles
           );
           if (plan.nameDiffers || plan.addressDiffers) {
             metadataWarningCount += 1;
           }
           let savedFault = existingFault;
-          if (plan.missingMobiles.length > 0) {
-            const patched = buildMergedFaultPatch(existingFault, plan.missingMobiles);
-            savedFault = await saveFault(patched);
+          const needAreaPatch = Boolean(links.areaId && !existingFault.areaId);
+          const needPboPatch = Boolean(links.pboId && !existingFault.pboId);
+          if (plan.missingMobiles.length > 0 || needAreaPatch || needPboPatch) {
+            const basePatch =
+              plan.missingMobiles.length > 0
+                ? buildMergedFaultPatch(existingFault, plan.missingMobiles)
+                : existingFault;
+            savedFault = await saveFault({
+              ...basePatch,
+              ...(needAreaPatch ? { areaId: links.areaId } : {}),
+              ...(needPboPatch ? { pboId: links.pboId, pboNumber: basePatch.pboNumber || links.pboNumber } : {}),
+            });
             addedMobilesCount += plan.missingMobiles.length;
           }
-          liveFaultByLandline.set(clean.landline, savedFault);
-          createdByRecordId.set(clean.id, savedFault);
+          liveFaultByLandline.set(linkedClean.landline, savedFault);
+          createdByRecordId.set(linkedClean.id, savedFault);
           mergedCount += 1;
         } else {
-          const primaryMobile = clean.mobiles[0] ?? '';
-          const extraPhones = clean.mobiles.slice(1);
+          const primaryMobile = linkedClean.mobiles[0] ?? '';
+          const extraPhones = linkedClean.mobiles.slice(1);
           const created = await saveFault({
-            customerId: clean.landline,
-            customerName: clean.name || clean.landline,
-            address: clean.address,
+            customerId: linkedClean.landline,
+            customerName: linkedClean.name || linkedClean.landline,
+            address: linkedClean.address,
             phone: primaryMobile,
-            phone2: clean.landline,
+            phone2: linkedClean.landline,
             ...(extraPhones.length > 0 ? { extraPhones } : {}),
-            ...(clean.areaId ? { areaId: clean.areaId } : {}),
-            ...(clean.pboId ? { pboId: clean.pboId } : {}),
-            pboNumber: clean.pboNumber ?? '',
+            ...(linkedClean.areaId ? { areaId: linkedClean.areaId } : {}),
+            ...(linkedClean.pboId ? { pboId: linkedClean.pboId } : {}),
+            ...(linkedClean.originalAreaId ? { originalAreaId: linkedClean.originalAreaId } : {}),
+            ...(linkedClean.originalAreaCode ? { originalAreaCode: linkedClean.originalAreaCode } : {}),
+            ...(linkedClean.originalPboId ? { originalPboId: linkedClean.originalPboId } : {}),
+            ...(linkedClean.originalPboNumber ? { originalPboNumber: linkedClean.originalPboNumber } : {}),
+            pboNumber: linkedClean.pboNumber ?? '',
             faultType: '',
             description: '',
-            notes: clean.notes ?? '',
+            notes: linkedClean.notes ?? '',
             photos: [],
             status: 'pending',
-            date: buildFaultTimestampFromScan(clean.date, clean.time, baseNow),
+            date: buildFaultTimestampFromScan(linkedClean.date, linkedClean.time, baseNow),
             scanSheetId: activeSheet.id,
-            scanRecordId: clean.id,
+            scanRecordId: linkedClean.id,
           });
-          liveFaultByLandline.set(clean.landline, created);
-          createdByRecordId.set(clean.id, created);
+          liveFaultByLandline.set(linkedClean.landline, created);
+          createdByRecordId.set(linkedClean.id, created);
           createdCount += 1;
         }
       }
 
       const approvedAt = Date.now();
       const nextRecords = draftRecords.map((r) => {
-        const clean = normalizedById.get(r.id);
+        const clean = resolvedCleanById.get(r.id) ?? normalizedById.get(r.id);
         const created = createdByRecordId.get(r.id);
         if (!clean || !created) return r;
         return {
@@ -838,9 +973,34 @@ export function ScanPage({
     setBusy(true);
     setReviewBanner(null);
     try {
-      const savedFault =
+      const [latestAreas, latestPbos] = await Promise.all([listAreas(), listPbos()]);
+      const links = await ensureLinksForFaultSave({
+        address: rec.address.trim(),
+        areaId: rec.areaId,
+        pboId: rec.pboId,
+        pboNumber: rec.pboNumber,
+        landline: normalizeLandline(rec.landline),
+        explicitAreaSelection: rec.fieldMeta?.area?.status === 'corrected' && Boolean(rec.areaId),
+        explicitPboSelection: rec.fieldMeta?.pbo?.status === 'corrected',
+        existingAreas: latestAreas,
+        existingPbos: latestPbos,
+        rules: mergeRules,
+        sourceMeta: { sheetId: activeSheet.id, sheetDate: activeSheet.scanDate },
+      });
+
+      const needAreaPatch = Boolean(links.areaId && !targetFault.areaId);
+      const needPboPatch = Boolean(links.pboId && !targetFault.pboId);
+      const basePatch =
         plan.missingMobiles.length > 0
-          ? await saveFault(buildMergedFaultPatch(targetFault, plan.missingMobiles))
+          ? buildMergedFaultPatch(targetFault, plan.missingMobiles)
+          : targetFault;
+      const savedFault =
+        plan.missingMobiles.length > 0 || needAreaPatch || needPboPatch
+          ? await saveFault({
+              ...basePatch,
+              ...(needAreaPatch ? { areaId: links.areaId } : {}),
+              ...(needPboPatch ? { pboId: links.pboId, pboNumber: basePatch.pboNumber || links.pboNumber } : {}),
+            })
           : targetFault;
 
       const approvedAt = Date.now();
@@ -850,6 +1010,8 @@ export function ScanPage({
               ...r,
               landline: normalizeLandline(r.landline),
               mobiles: normalizeMobilesList(r.mobiles),
+              ...(links.areaId ? { areaId: links.areaId } : {}),
+              ...(links.pboId ? { pboId: links.pboId, pboNumber: links.pboNumber || r.pboNumber } : {}),
               approvedFaultId: savedFault.id,
               approvedAt,
             }
@@ -917,12 +1079,20 @@ export function ScanPage({
     setBusy(true);
     setReviewBanner(null);
     try {
-      const matchedArea = rec.areaId
-        ? areas.find((a) => a.id === rec.areaId)
-        : matchAreaRecord(rec.areaCode);
-      const matchedPbo = rec.pboId
-        ? pbos.find((p) => p.id === rec.pboId)
-        : matchPboRecord(rec.pboNumber, matchedArea?.id);
+      const [latestAreas, latestPbos] = await Promise.all([listAreas(), listPbos()]);
+      const links = await ensureLinksForFaultSave({
+        address: rec.address.trim(),
+        areaId: rec.areaId,
+        pboId: rec.pboId,
+        pboNumber: rec.pboNumber,
+        landline,
+        explicitAreaSelection: rec.fieldMeta?.area?.status === 'corrected' && Boolean(rec.areaId),
+        explicitPboSelection: rec.fieldMeta?.pbo?.status === 'corrected',
+        existingAreas: latestAreas,
+        existingPbos: latestPbos,
+        rules: mergeRules,
+        sourceMeta: { sheetId: activeSheet.id, sheetDate: activeSheet.scanDate },
+      });
 
       const created = await saveFault({
         customerId: landline,
@@ -931,9 +1101,21 @@ export function ScanPage({
         phone: mobiles[0] ?? '',
         phone2: landline,
         ...(mobiles.length > 1 ? { extraPhones: mobiles.slice(1) } : {}),
-        ...(matchedArea?.id ? { areaId: matchedArea.id } : {}),
-        ...(matchedPbo?.id ? { pboId: matchedPbo.id } : {}),
-        pboNumber: (rec.pboNumber ?? matchedPbo?.number ?? '').trim(),
+        ...(links.areaId ? { areaId: links.areaId } : {}),
+        ...(links.pboId ? { pboId: links.pboId } : {}),
+        ...(rec.originalAreaId || links.originalAreaId
+          ? { originalAreaId: rec.originalAreaId ?? links.originalAreaId }
+          : {}),
+        ...(rec.originalAreaCode || links.originalAreaCode
+          ? { originalAreaCode: rec.originalAreaCode ?? links.originalAreaCode }
+          : {}),
+        ...(rec.originalPboId || links.originalPboId
+          ? { originalPboId: rec.originalPboId ?? links.originalPboId }
+          : {}),
+        ...(rec.originalPboNumber || links.originalPboNumber
+          ? { originalPboNumber: rec.originalPboNumber ?? links.originalPboNumber }
+          : {}),
+        pboNumber: links.pboNumber,
         faultType: '',
         description: '',
         notes: rec.notes?.trim() ?? '',
@@ -951,6 +1133,8 @@ export function ScanPage({
               ...r,
               landline,
               mobiles,
+              ...(links.areaId ? { areaId: links.areaId } : {}),
+              ...(links.pboId ? { pboId: links.pboId, pboNumber: links.pboNumber } : {}),
               approvedFaultId: created.id,
               approvedAt,
             }
@@ -1237,7 +1421,10 @@ export function ScanPage({
                       {copiedPrompt ? tr('تم النسخ', 'Copié') : tr('نسخ الأمر', 'Copier')}
                     </button>
                   </div>
-                  <pre className="text-[11px] text-gray-300 bg-navy-850 border border-navy-700 rounded-lg p-2.5 whitespace-pre-wrap leading-relaxed">
+                  <pre
+                    dir="ltr"
+                    className="text-[11px] text-gray-300 bg-navy-850 border border-navy-700 rounded-lg p-2.5 whitespace-pre-wrap leading-relaxed text-left [unicode-bidi:plaintext]"
+                  >
                     {promptTemplate}
                   </pre>
                 </div>
@@ -1583,6 +1770,48 @@ export function ScanPage({
             </div>
           )}
 
+          {/* Area & PBO organization suggestions (only 2 allowed types) */}
+          {!isArchived && sheetOrgWarnings.totalCount > 0 && (
+            <OrganizationWarningsCard
+              warnings={sheetOrgWarnings}
+              onSkipSuggestion={(key) =>
+                setSkippedWarningKeys((prev) => {
+                  const next = new Set(prev);
+                  next.add(key);
+                  return next;
+                })
+              }
+              onIgnoreSuggestion={(item) => {
+                const record: IgnoredSuggestion = {
+                  key: item.key,
+                  kind: item.kind,
+                  itemIds: [...item.itemIds].sort(),
+                  itemKeys: [...item.itemKeys].sort(),
+                  itemLabels: [...item.itemLabels],
+                  ...(item.kind === 'duplicate_pbo_same_area'
+                    ? { areaId: item.area.id, areaCode: item.area.code }
+                    : {}),
+                  ignoredAt: Date.now(),
+                };
+                saveIgnoredSuggestions([
+                  ...ignoredSuggestions.filter((ig) => ig.key !== record.key),
+                  record,
+                ]);
+              }}
+              onOpenAreas={
+                onOpenArea
+                  ? () => {
+                      const firstAreaId =
+                        sheetOrgWarnings.similarAreas[0]?.areas[0]?.id ??
+                        sheetOrgWarnings.duplicatePbosSameArea[0]?.area.id ??
+                        areas[0]?.id;
+                      if (firstAreaId) onOpenArea(firstAreaId);
+                    }
+                  : undefined
+              }
+            />
+          )}
+
           {/* Duplicate Landline Analysis & Manual Merge */}
           {duplicateAnalysis.groups.length > 0 && !isArchived && (
             <div className="card p-4 border-amber-500/35 bg-amber-500/[0.05] space-y-2.5">
@@ -1843,6 +2072,16 @@ export function ScanPage({
                       {isDuplicateInSheet && !isApproved && !isIgnored && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300">
                           {tr('ثابت مكرر', 'Fixe en doublon')}
+                        </span>
+                      )}
+                      {(rec.needsAreaReview ||
+                        rec.incompleteDate ||
+                        Object.values(rec.fieldMeta ?? {}).some((m) => m?.status === 'ambiguous')) &&
+                        !isApproved &&
+                        !isIgnored && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-200 inline-flex items-center gap-1">
+                          <AlertTriangle size={10} />
+                          {tr('للمراجعة', 'À vérifier')}
                         </span>
                       )}
                     </div>
@@ -2187,12 +2426,15 @@ export function ScanPage({
                             ...cur,
                             areaCode: val,
                             areaId: matched?.id,
+                            needsAreaReview: false,
                             fieldMeta: withEditedFieldMeta(cur, 'area'),
                           }));
                         }}
                         onBlur={handleBlurSave}
                         placeholder={tr('رمز Zone أو الحي', 'Code zone')}
-                        className="input text-xs"
+                        className={`input text-xs ${
+                          rec.needsAreaReview && !isIgnored ? 'border-amber-500/50' : ''
+                        }`}
                       />
                       {rec.areaCode?.trim() && (
                         <p className="text-[10px] mt-0.5 text-gray-400 inline-flex items-center gap-1">
@@ -2200,6 +2442,11 @@ export function ScanPage({
                           {matchedArea
                             ? tr(`مطابق لـ Zone ${matchedArea.code}`, `Zone ${matchedArea.code} liée`)
                             : tr('غير مسجل في Areas بعد', 'Non référencé dans Zones')}
+                        </p>
+                      )}
+                      {rec.originalAreaCode && rec.originalAreaCode.trim() !== (rec.areaCode ?? '').trim() && (
+                        <p className="text-[10px] text-cyan-300/80 mt-0.5 truncate">
+                          {tr('أُعيد توجيهه من:', 'Redirigé depuis :')} <span dir="ltr">{rec.originalAreaCode}</span>
                         </p>
                       )}
                     </div>
@@ -2235,6 +2482,11 @@ export function ScanPage({
                           {matchedPbo
                             ? tr(`مطابق لـ ${matchedPbo.number}`, `Lié à ${matchedPbo.number}`)
                             : tr('مرجع PBO غير موجود في القاعدة', 'PBO non enregistré')}
+                        </p>
+                      )}
+                      {rec.originalPboNumber && rec.originalPboNumber.trim() !== (rec.pboNumber ?? '').trim() && (
+                        <p className="text-[10px] text-cyan-300/80 mt-0.5 truncate">
+                          {tr('أُعيد توجيهه من:', 'Redirigé depuis :')} <span dir="ltr">PBO {rec.originalPboNumber}</span>
                         </p>
                       )}
                     </div>

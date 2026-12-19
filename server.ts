@@ -3,6 +3,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
+import {
+  NAVIO_SCAN_EXTRACTION_PROMPT,
+  normalizeRawExtractionRecord,
+} from './src/lib/scanPrompt.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -94,28 +98,7 @@ export interface RawAiRecord {
   notes?: string | null;
 }
 
-const SYSTEM_INSTRUCTION = `You are a high-precision document extraction specialist for Algérie Télécom FTTH (Fiber-to-the-Home) subscriber fault sheets and printed/handwritten service tables.
-
-CRITICAL EXTRACTION RULES:
-1. Languages & Orientation:
-   - Sheets contain French, Arabic, Latin text, mixed RTL/LTR columns, and Arabic-Indic or Western digits.
-   - Convert all digits (including Arabic-Indic ٠-٩ and Eastern Arabic ۰-۹) to standard ASCII digits 0-9.
-   - Handle tilted, rotated, slightly blurry, multi-row, or tightly packed tables accurately. Never merge two different subscribers into one record, and never split one subscriber row into fake extra records.
-
-2. Strict Field Separation:
-   - landline: Fixed-line phone number (usually 9 digits in Algeria, e.g., 021..., 029..., 031..., 041..., 049...). NEVER put mobile numbers (05/06/07), PBO codes, port numbers, dossier/client IDs, or street numbers into landline. If a clear landline is missing the leading '0' (8 digits), prepend '0' to make 9 digits; otherwise keep only readable digits.
-   - mobiles: ALWAYS return an array of strings. Include ALL mobile numbers (05..., 06..., 07..., 10 digits) belonging to that subscriber row. Never drop secondary or tertiary mobile numbers. If 9 digits starting with 5, 6, or 7 appear without leading 0, prepend '0'. Never put fixed landlines or IDs inside mobiles. Return [] if none exist.
-   - name: Full subscriber name exactly as written (Arabic or French/Latin). Do not abbreviate, translate, or drop middle/last names.
-   - address: Copy the address / neighborhood / PBO reference written in the address/location cell LITERALLY as it appears (or empty string "" if completely blank). NEVER treat dossier IDs / subscriber IDs as an address.
-   - date: Return "YYYY-MM-DD" ONLY if a complete date is clearly readable on the row or document header. If no date is present, return empty string "". If written partially/ambiguously (e.g., missing year or smeared digits), preserve the partial text as written so the user can review it manually — NEVER guess or invent a date.
-   - time: Return "HH:mm" ONLY if an explicit time is clearly legible; otherwise empty string "". Never guess.
-   - IGNORE COMPLETELY: Any "ETAT DERGT" column and all values inside it (such as SOUDER, EN COURS, R, ticks, dashes, or handwritten marks in that status column). Never copy status column values into name or address.
-   - unclearFields: List any field names among ["date","time","landline","name","address","mobiles"] that were blurry, partially occluded, or reconstructed so the technician reviews them manually. Return [] if everything was clearly readable.
-   - notes: Short warning in Arabic or French only if something in the row needs manual attention, otherwise empty string "".
-
-3. Anti-Hallucination:
-   - Never invent missing digits, names, addresses, or dates.
-   - Only output records visible in the provided document image(s).`;
+const SYSTEM_INSTRUCTION = NAVIO_SCAN_EXTRACTION_PROMPT;
 
 // Use standard single-string JSON Schema types supported by Gemini Interactions API
 const AI_RESPONSE_SCHEMA = {
@@ -130,29 +113,21 @@ const AI_RESPONSE_SCHEMA = {
         properties: {
           date: {
             type: 'string',
-            description: 'YYYY-MM-DD if complete date is readable, partial date as written if incomplete, or empty string if absent.',
+            description: 'YYYY-MM-DD if readable, or empty string if absent or unreadable.',
           },
           time: {
             type: 'string',
-            description: 'HH:mm if explicitly legible, or empty string if absent.',
+            description: 'HH:mm if clearly written, or empty string if absent.',
           },
           landline: { type: 'string' },
           name: { type: 'string' },
           address: {
             type: 'string',
-            description: 'Literal address from the address column, or empty string if absent.',
+            description: 'Literal address exactly as shown, or empty string if absent.',
           },
           mobiles: {
             type: 'array',
             items: { type: 'string' },
-          },
-          unclearFields: {
-            type: 'array',
-            items: { type: 'string' },
-          },
-          notes: {
-            type: 'string',
-            description: 'Optional short warning if manual attention is needed, or empty string.',
           },
         },
         required: ['date', 'time', 'landline', 'name', 'address', 'mobiles'],
@@ -401,30 +376,7 @@ export function classifyGeminiError(err: unknown): {
 }
 
 function normalizeRecordOutput(rec: unknown): RawAiRecord | null {
-  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return null;
-  const r = rec as Record<string, unknown>;
-  const strOrNull = (val: unknown): string | null => {
-    if (val === null || val === undefined) return null;
-    const s = String(val).trim();
-    return s === '' || s.toLowerCase() === 'null' ? null : s;
-  };
-  const mobiles = Array.isArray(r.mobiles)
-    ? r.mobiles.map((m) => String(m ?? '').trim()).filter(Boolean)
-    : [];
-  const unclearFields = Array.isArray(r.unclearFields)
-    ? r.unclearFields.map((f) => String(f ?? '').trim()).filter(Boolean)
-    : [];
-
-  return {
-    date: strOrNull(r.date),
-    time: strOrNull(r.time),
-    landline: typeof r.landline === 'string' ? r.landline.trim() : String(r.landline ?? '').trim(),
-    name: typeof r.name === 'string' ? r.name.trim() : String(r.name ?? '').trim(),
-    address: strOrNull(r.address),
-    mobiles,
-    unclearFields,
-    notes: strOrNull(r.notes),
-  };
+  return normalizeRawExtractionRecord(rec);
 }
 
 function extractInteractionText(interaction: {
@@ -643,8 +595,8 @@ async function createApp() {
         type: 'text',
         text:
           validatedImages.length === 1
-            ? 'Extract all subscriber fault records from this document image strictly in NAVIO_SCAN v1 JSON format. Ignore ETAT DERGT / SOUDER completely. Do not invent unclear fields.'
-            : `Extract all subscriber fault records across these ${validatedImages.length} document images in reading order, strictly in NAVIO_SCAN v1 JSON format. Ignore ETAT DERGT / SOUDER completely. Do not invent unclear fields.`,
+            ? 'حلّل الصورة المرفقة وأرجع النتيجة بصيغة JSON وفق التعليمات.'
+            : `حلّل الصور المرفقة (${validatedImages.length}) بالترتيب وأرجع النتيجة بصيغة JSON وفق التعليمات.`,
       });
 
       const { rawOutput, modelUsed, fallbackUsed } = await runFreeTierScan(ai, contentBlocks);

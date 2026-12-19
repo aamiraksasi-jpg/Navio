@@ -15,7 +15,6 @@ import {
   Plus,
   RotateCcw,
   Send,
-  Signal,
   StickyNote,
   Timer,
   UserCircle,
@@ -60,7 +59,14 @@ import {
 } from './FaultActionModals';
 import { FormShell } from './FormShell';
 import { useLiveNow } from './LiveTimerText';
+import {
+  computeAverageWaitStats,
+  formatSignalDbm,
+  getSignalSummary,
+  getWaitDateColorStyle,
+} from '../lib/signalAndWait';
 import { PhotoViewer } from './PhotoViewer';
+import { SignalBadge } from './SignalBadge';
 import { FaultStatusBadge, VisitStatusBadge } from './StatusBadge';
 
 const EMPTY_PHOTOS: Photo[] = [];
@@ -474,11 +480,7 @@ export function LineHistoryView({
                           {f.actualFaultType || f.faultType || tr('عطل', 'Dérangement')}
                         </span>
                         <span className="text-[10px] text-gray-500 tabular-nums shrink-0">{formatDate(f.date, lang)}</span>
-                        {typeof f.signalDbm === 'number' && (
-                          <span dir="ltr" className="text-[10px] font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded px-1.5 py-0.5 tabular-nums">
-                            {f.signalDbm} dBm
-                          </span>
-                        )}
+                        <SignalBadge fault={f} compact />
                       </div>
                       {(f.solution || f.completionNotes || f.description) && (
                         <p className="text-[11px] text-gray-400 truncate mt-0.5">
@@ -600,6 +602,9 @@ export function FaultDetailView({
   const timeToFirstTransferMs = getTimeToFirstTransferMs(liveFault);
   const timeFromTransferToCloseMs = getTimeFromTransferToCloseMs(liveFault);
   const sessionsCount = liveFault.workSessions?.length ?? 0;
+  const waitStats = useMemo(() => computeAverageWaitStats(faults, now), [faults, now]);
+  const waitDateStyle = getWaitDateColorStyle(liveFault, waitStats.avgWaitMs, now);
+  const signalSummary = useMemo(() => getSignalSummary(liveFault), [liveFault]);
 
   const { area, pbo } = useMemo(
     () => createRecordResolvers(areas, pbos).resolveFaultLinks(liveFault),
@@ -745,7 +750,22 @@ export function FaultDetailView({
                 </h2>
               )}
               <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                <p className="text-[11px] text-gray-500 tabular-nums">{formatDateTime(liveFault.date, lang)}</p>
+                {waitDateStyle ? (
+                  <span
+                    className="text-[11px] font-bold tabular-nums rounded-md px-1.5 py-0.5 border"
+                    style={{
+                      color: waitDateStyle.textColor,
+                      backgroundColor: waitDateStyle.bgColor,
+                      borderColor: waitDateStyle.borderColor,
+                    }}
+                  >
+                    {formatDateTime(liveFault.date || liveFault.createdAt, lang)}
+                  </span>
+                ) : (
+                  <p className="text-[11px] text-gray-400 tabular-nums">
+                    {formatDateTime(liveFault.date || liveFault.createdAt, lang)}
+                  </p>
+                )}
                 {activeTransfer && (
                   <span className="text-[10px] font-bold text-sky-300 bg-sky-500/15 border border-sky-500/35 rounded-md px-2 py-0.5 inline-flex items-center gap-1">
                     <Send size={10} />
@@ -957,15 +977,33 @@ export function FaultDetailView({
                       {tr(`العطل الفعلي: ${liveFault.actualFaultType}`, `Panne réelle : ${liveFault.actualFaultType}`)}
                     </span>
                   )}
-                  {typeof liveFault.signalDbm === 'number' && (
-                    <span
-                      dir="ltr"
-                      className="inline-flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-extrabold rounded-lg px-2.5 py-1 tabular-nums"
-                    >
-                      <Signal size={12} />
-                      {liveFault.signalDbm} dBm
-                    </span>
-                  )}
+                  <SignalBadge fault={liveFault} />
+                </div>
+              )}
+              {signalSummary && signalSummary.history.length > 1 && (
+                <div className="bg-navy-900/60 border border-navy-600/50 rounded-xl px-2.5 py-2 space-y-1">
+                  <p className="text-[10px] font-bold text-gray-400">
+                    {tr(
+                      `سجل قياسات الإشارة (${signalSummary.history.length})`,
+                      `Historique des mesures (${signalSummary.history.length})`
+                    )}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {signalSummary.history.map((m, idx) => (
+                      <span
+                        key={`${m.recordedAt}-${idx}`}
+                        dir="ltr"
+                        className={`text-[10px] rounded px-1.5 py-0.5 border tabular-nums ${
+                          idx === signalSummary.history.length - 1
+                            ? 'bg-navy-800 border-cyan-500/40 text-gray-100 font-bold'
+                            : 'bg-navy-800/60 border-navy-600/50 text-gray-400'
+                        }`}
+                        title={formatDateTime(m.recordedAt, lang)}
+                      >
+                        {formatSignalDbm(m.value)} dBm
+                      </span>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

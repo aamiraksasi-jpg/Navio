@@ -4,7 +4,7 @@ import { CheckCircle2, Clock, Plus, Send, Signal, Wrench, X, ArrowRightLeft } fr
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
 import { completeFaultWork, returnFaultFromTransfer, transferFault } from '../lib/repo';
-import { toAsciiDigits } from '../lib/smartSearch';
+import { formatSignalDbm, normalizeSignalInput } from '../lib/signalAndWait';
 import {
   formatDurationCompact,
   getActiveSession,
@@ -14,6 +14,7 @@ import {
 } from '../lib/timeTracking';
 import type { Fault } from '../lib/types';
 import { useLiveNow } from './LiveTimerText';
+import { SignalBadge } from './SignalBadge';
 
 interface ModalViewport {
   top: number;
@@ -121,22 +122,17 @@ export function CompleteFaultModal({
   const modalMaxHeight = viewport ? Math.max(viewport.height - 32, 240) : undefined;
 
   const handleConfirm = async () => {
-    let parsedSignal: number | undefined;
-    const rawSignal = toAsciiDigits(signalInput).trim();
-    if (rawSignal !== '') {
-      const normalized = rawSignal.replace(',', '.');
-      const num = Number(normalized);
-      if (!Number.isFinite(num)) {
-        setSignalError(
-          tr(
-            'أدخل قيمة رقمية صحيحة لقياس الإشارة (مثال: -19.5)',
-            'Saisissez une mesure de signal valide (ex. : -19.5)'
-          )
-        );
-        return;
-      }
-      parsedSignal = num;
+    const parsedSignalRes = normalizeSignalInput(signalInput);
+    if (!parsedSignalRes.valid) {
+      setSignalError(
+        tr(
+          'أدخل قيمة رقمية صحيحة لقياس الإشارة (مثال: -17 أو 17)',
+          'Saisissez une mesure de signal valide (ex. : -17 ou 17)'
+        )
+      );
+      return;
     }
+    const parsedSignal = parsedSignalRes.value;
 
     setBusy(true);
     try {
@@ -290,6 +286,12 @@ export function CompleteFaultModal({
                       setSignalInput(e.target.value);
                       setSignalError('');
                     }}
+                    onBlur={() => {
+                      const parsed = normalizeSignalInput(signalInput);
+                      if (parsed.valid && parsed.value !== undefined && parsed.wasNegated) {
+                        setSignalInput(formatSignalDbm(parsed.value));
+                      }
+                    }}
                     placeholder="-19.5"
                   />
                   <span className="absolute end-3 top-1/2 -translate-y-1/2 text-[11px] font-extrabold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 rounded-md px-2 py-0.5">
@@ -297,6 +299,21 @@ export function CompleteFaultModal({
                   </span>
                 </div>
                 {signalError && <p className="text-[11px] text-red-400 mt-1">{signalError}</p>}
+                {(() => {
+                  const preview = normalizeSignalInput(signalInput);
+                  if (!preview.valid || preview.value === undefined) return null;
+                  return (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] text-gray-300">
+                        {tr('القيمة المعتمدة:', 'Valeur retenue :')}{' '}
+                        <strong dir="ltr" className="text-gray-100 tabular-nums">
+                          {formatSignalDbm(preview.value)} dBm
+                        </strong>
+                      </span>
+                      <SignalBadge valueOverride={preview.value} compact showDelta={false} />
+                    </div>
+                  );
+                })()}
               </div>
 
               <div>

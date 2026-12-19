@@ -10,6 +10,10 @@ export type Customer = {
   notes: string;
   photos: Photo[];
   pboId?: string;
+  areaId?: string;
+  originalNeighborhood?: string;
+  originalPboId?: string;
+  originalPboNumber?: string;
   createdAt: number;
   updatedAt: number;
 };
@@ -30,6 +34,11 @@ export type FaultTransfer = {
   resultNotes?: string;
 };
 
+export type SignalMeasurement = {
+  value: number;
+  recordedAt: number;
+};
+
 export type Fault = {
   id: string;
   customerId: string;
@@ -45,6 +54,7 @@ export type Fault = {
   solution?: string;
   completionNotes?: string;
   signalDbm?: number;
+  signalHistory?: SignalMeasurement[];
   durationMinutes?: number;
   workDurationMs?: number;
   workSessions?: WorkSession[];
@@ -59,6 +69,10 @@ export type Fault = {
   pboId?: string;
   scanSheetId?: string;
   scanRecordId?: string;
+  originalAreaId?: string;
+  originalAreaCode?: string;
+  originalPboId?: string;
+  originalPboNumber?: string;
   createdAt: number;
   updatedAt: number;
 };
@@ -95,9 +109,14 @@ export type Neighborhood = {
   updatedAt: number;
 };
 
+export type EntitySource = 'manual' | 'scan_import';
+
 export type Area = {
   id: string;
   code: string;
+  source?: EntitySource;
+  sourceSheetId?: string;
+  sourceSheetDate?: string;
   createdAt: number;
   updatedAt: number;
 };
@@ -107,6 +126,12 @@ export type Pbo = {
   areaId: string;
   number: string;
   capacity: number; // 8 or 16 ports
+  source?: EntitySource;
+  sourceSheetId?: string;
+  sourceSheetDate?: string;
+  originalAreaId?: string;
+  originalAreaCode?: string;
+  originalNumber?: string;
   createdAt: number;
   updatedAt: number;
 };
@@ -176,6 +201,11 @@ export type ScanRecord = {
   areaId?: string;
   pboNumber?: string;
   pboId?: string;
+  originalAreaCode?: string;
+  originalAreaId?: string;
+  originalPboNumber?: string;
+  originalPboId?: string;
+  needsAreaReview?: boolean;
   notes?: string;
   sourceRowNumber?: number;
   sourceImageIndex?: number;
@@ -193,6 +223,35 @@ export type ScanSheet = {
   createdAt: number;
   updatedAt: number;
   archivedAt?: number;
+};
+
+export type MergeRuleKind = 'area' | 'pbo';
+
+export type MergeRule = {
+  id: string;
+  kind: MergeRuleKind;
+  oldKey: string;
+  oldName: string;
+  oldEntityId?: string;
+  areaId?: string;
+  areaCode?: string;
+  oldCapacity?: number;
+  targetId: string;
+  targetName: string;
+  createdAt: number;
+};
+
+export type IgnoredSuggestionKind = 'similar_areas' | 'duplicate_pbo_same_area';
+
+export type IgnoredSuggestion = {
+  key: string;
+  kind: IgnoredSuggestionKind;
+  itemIds: string[];
+  itemKeys?: string[];
+  itemLabels: string[];
+  areaId?: string;
+  areaCode?: string;
+  ignoredAt: number;
 };
 
 export interface Schema {

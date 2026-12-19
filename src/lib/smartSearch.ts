@@ -284,47 +284,24 @@ export interface PhoneSuggestion {
 export function createRecordResolvers(areas: Area[], pbos: Pbo[]) {
   const pboById = new Map(pbos.map((p) => [p.id, p]));
   const areaById = new Map(areas.map((a) => [a.id, a]));
-  const areaByCode = new Map(areas.map((a) => [a.code.trim().toLowerCase(), a]));
-  const pbosByNumber = new Map<string, Pbo[]>();
-
-  for (const p of pbos) {
-    const key = p.number.trim().toLowerCase();
-    if (!key) continue;
-    const list = pbosByNumber.get(key) ?? [];
-    list.push(p);
-    pbosByNumber.set(key, list);
-  }
-
-  const resolveUniquePboByNumber = (pboNumber: string, area?: Area): Pbo | undefined => {
-    const list = pbosByNumber.get(pboNumber.trim().toLowerCase());
-    if (!list || list.length === 0) return undefined;
-    if (area) {
-      const inArea = list.filter((p) => p.areaId === area.id);
-      if (inArea.length === 1) return inArea[0];
-    }
-    return list.length === 1 ? list[0] : undefined;
-  };
 
   const resolveCustomerLinks = (c: Customer): { area?: Area; pbo?: Pbo } => {
-    let pbo = c.pboId ? pboById.get(c.pboId) : undefined;
-    let area = pbo ? areaById.get(pbo.areaId) : areaByCode.get(c.neighborhood.trim().toLowerCase());
-    if (!pbo && c.pboNumber.trim()) {
-      pbo = resolveUniquePboByNumber(c.pboNumber, area);
-      if (!area && pbo) area = areaById.get(pbo.areaId);
-    }
+    const pbo = c.pboId ? pboById.get(c.pboId) : undefined;
+    const area = c.areaId
+      ? areaById.get(c.areaId)
+      : pbo
+        ? areaById.get(pbo.areaId)
+        : undefined;
     return { area, pbo };
   };
 
   const resolveFaultLinks = (f: Fault): { area?: Area; pbo?: Pbo } => {
-    let pbo = f.pboId ? pboById.get(f.pboId) : undefined;
-    let area = f.areaId ? areaById.get(f.areaId) : pbo ? areaById.get(pbo.areaId) : undefined;
-    if (!area && f.address.trim()) {
-      area = areaByCode.get(f.address.trim().toLowerCase());
-    }
-    if (!pbo && f.pboNumber.trim()) {
-      pbo = resolveUniquePboByNumber(f.pboNumber, area);
-      if (!area && pbo) area = areaById.get(pbo.areaId);
-    }
+    const pbo = f.pboId ? pboById.get(f.pboId) : undefined;
+    const area = f.areaId
+      ? areaById.get(f.areaId)
+      : pbo
+        ? areaById.get(pbo.areaId)
+        : undefined;
     return { area, pbo };
   };
 

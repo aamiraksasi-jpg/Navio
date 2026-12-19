@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, useMemo, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import {
   listCustomers,
   listFaults,
@@ -10,7 +10,27 @@ import {
   listScanSheets,
   type BackupData,
 } from '../lib/repo';
-import type { Customer, Fault, Visit, Neighborhood, FaultType, Area, Pbo, ScanSheet } from '../lib/types';
+import { migrateFaultAndLineLinks } from '../lib/areaPboMerge';
+import {
+  IGNORED_SUGGESTIONS_EVENT,
+  IGNORED_SUGGESTIONS_STORAGE_KEY,
+  loadIgnoredSuggestions,
+  loadMergeRules,
+  MERGE_RULES_EVENT,
+  MERGE_RULES_STORAGE_KEY,
+} from '../lib/areaPboRules';
+import type {
+  Customer,
+  Fault,
+  Visit,
+  Neighborhood,
+  FaultType,
+  Area,
+  Pbo,
+  ScanSheet,
+  MergeRule,
+  IgnoredSuggestion,
+} from '../lib/types';
 
 interface AppData {
   customers: Customer[];
@@ -21,6 +41,8 @@ interface AppData {
   areas: Area[];
   pbos: Pbo[];
   scanSheets: ScanSheet[];
+  mergeRules: MergeRule[];
+  ignoredSuggestions: IgnoredSuggestion[];
   loading: boolean;
   refresh: () => Promise<void>;
 }
@@ -36,10 +58,23 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [areas, setAreas] = useState<Area[]>([]);
   const [pbos, setPbos] = useState<Pbo[]>([]);
   const [scanSheets, setScanSheets] = useState<ScanSheet[]>([]);
+  const [mergeRules, setMergeRules] = useState<MergeRule[]>(() => loadMergeRules());
+  const [ignoredSuggestions, setIgnoredSuggestions] = useState<IgnoredSuggestion[]>(() =>
+    loadIgnoredSuggestions()
+  );
   const [loading, setLoading] = useState(true);
+  const migrationDoneRef = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
+      if (!migrationDoneRef.current) {
+        migrationDoneRef.current = true;
+        try {
+          await migrateFaultAndLineLinks();
+        } catch (migErr) {
+          console.warn('Link migration skipped:', migErr);
+        }
+      }
       const [c, f, v, n, ft, ar, pb, ss] = await Promise.all([
         listCustomers(),
         listFaults(),
@@ -58,6 +93,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setAreas(ar.sort((a, b) => a.code.localeCompare(b.code, 'en')));
       setPbos(pb.sort((a, b) => a.number.localeCompare(b.number, 'en', { numeric: true })));
       setScanSheets(ss.sort((a, b) => b.createdAt - a.createdAt));
+      setMergeRules(loadMergeRules());
+      setIgnoredSuggestions(loadIgnoredSuggestions());
     } catch (err) {
       console.error('Failed to load IndexedDB data:', err);
     } finally {
@@ -69,9 +106,56 @@ export function DataProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    const onRulesChange = () => setMergeRules(loadMergeRules());
+    const onIgnoredChange = () => setIgnoredSuggestions(loadIgnoredSuggestions());
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === MERGE_RULES_STORAGE_KEY || e.key === null) {
+        setMergeRules(loadMergeRules());
+      }
+      if (e.key === IGNORED_SUGGESTIONS_STORAGE_KEY || e.key === null) {
+        setIgnoredSuggestions(loadIgnoredSuggestions());
+      }
+    };
+    window.addEventListener(MERGE_RULES_EVENT, onRulesChange);
+    window.addEventListener(IGNORED_SUGGESTIONS_EVENT, onIgnoredChange);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(MERGE_RULES_EVENT, onRulesChange);
+      window.removeEventListener(IGNORED_SUGGESTIONS_EVENT, onIgnoredChange);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
   const value = useMemo(
-    () => ({ customers, faults, visits, neighborhoods, faultTypes, areas, pbos, scanSheets, loading, refresh }),
-    [customers, faults, visits, neighborhoods, faultTypes, areas, pbos, scanSheets, loading, refresh]
+    () => ({
+      customers,
+      faults,
+      visits,
+      neighborhoods,
+      faultTypes,
+      areas,
+      pbos,
+      scanSheets,
+      mergeRules,
+      ignoredSuggestions,
+      loading,
+      refresh,
+    }),
+    [
+      customers,
+      faults,
+      visits,
+      neighborhoods,
+      faultTypes,
+      areas,
+      pbos,
+      scanSheets,
+      mergeRules,
+      ignoredSuggestions,
+      loading,
+      refresh,
+    ]
   );
 
   return (
