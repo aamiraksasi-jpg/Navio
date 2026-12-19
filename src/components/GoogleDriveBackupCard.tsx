@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { User } from 'firebase/auth';
 import {
+  Check,
   Cloud,
   CloudOff,
   CloudUpload,
+  Copy,
   Download,
   FolderCheck,
   Loader2,
@@ -23,11 +24,13 @@ import { buildBackupFileName } from '../lib/backupExport';
 import { getSavedLanguage } from '../lib/i18n';
 import { recordBackupCompleted, type BackupReminderState } from '../lib/backupReminder';
 import {
+  GoogleDriveAuthError,
   clearGoogleDriveAccessToken,
   getGoogleDriveAccessToken,
   googleDriveSignIn,
   googleDriveSignOut,
   initGoogleDriveAuth,
+  type GoogleDriveAccount,
 } from '../lib/googleDriveAuth';
 import {
   DRIVE_BACKUP_SETTINGS_EVENT,
@@ -126,7 +129,7 @@ export function GoogleDriveBackupCard({
 
   const [isOnline, setIsOnline] = useState<boolean>(() => isBrowserOnline());
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<GoogleDriveAccount | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
 
@@ -138,6 +141,8 @@ export function GoogleDriveBackupCard({
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [authDiagnostic, setAuthDiagnostic] = useState<{ packageName: string; sha1: string } | null>(null);
+  const [copiedSha1, setCopiedSha1] = useState(false);
   const [incompleteUploadId, setIncompleteUploadId] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<DriveBackupSettings>(() => loadDriveBackupSettings());
@@ -264,6 +269,8 @@ export function GoogleDriveBackupCard({
     }
     setIsSigningIn(true);
     setFeedback(null);
+    setAuthDiagnostic(null);
+    setCopiedSha1(false);
     setNeedsReconnect(false);
     try {
       const result = await googleDriveSignIn();
@@ -277,14 +284,72 @@ export function GoogleDriveBackupCard({
           'Compte Google Drive connecté avec succès (accès limité au dossier NAVIO).'
         ),
       });
-    } catch {
-      setFeedback({
-        type: 'error',
-        text: tr(
-          'تم إلغاء تسجيل الدخول أو حظر النافذة المنبثقة. اسمح بالنوافذ المنبثقة وحاول مرة أخرى.',
-          'Connexion annulée ou fenêtre bloquée. Autorisez les pop-ups puis réessayez.'
-        ),
-      });
+    } catch (err) {
+      if (err instanceof GoogleDriveAuthError) {
+        if (err.code === 'DEVELOPER_ERROR') {
+          if (err.sha1) {
+            setAuthDiagnostic({
+              packageName: err.packageName || 'com.fibernexa.app',
+              sha1: err.sha1,
+            });
+          }
+          setFeedback({
+            type: 'error',
+            text: tr(
+              'يتطلب تطبيق Android تسجيل معرّف OAuth من نوع Android في Google Cloud لنطاق com.fibernexa.app مع بصمة SHA-1 الموضحة أدناه وتفعيل Google Drive API.',
+              'L’APK Android nécessite un ID client OAuth Android dans Google Cloud pour com.fibernexa.app avec l’empreinte SHA-1 ci-dessous et Google Drive API activée.'
+            ),
+          });
+        } else if (err.code === 'CANCELLED') {
+          setFeedback({
+            type: 'error',
+            text: tr(
+              'تم إلغاء تسجيل الدخول إلى Google Drive.',
+              'Connexion à Google Drive annulée.'
+            ),
+          });
+        } else if (err.code === 'POPUP_BLOCKED') {
+          setFeedback({
+            type: 'error',
+            text: tr(
+              'تم حظر النافذة المنبثقة. اسمح بالنوافذ المنبثقة في المتصفح وحاول مرة أخرى.',
+              'Fenêtre pop-up bloquée. Autorisez les pop-ups puis réessayez.'
+            ),
+          });
+        } else if (err.code === 'NETWORK_ERROR') {
+          setFeedback({
+            type: 'error',
+            text: tr(
+              'تعذّر الاتصال بخدمة تسجيل الدخول بسبب مشكلة في الشبكة.',
+              'Impossible de joindre le service de connexion (erreur réseau).'
+            ),
+          });
+        } else if (err.code === 'PLUGIN_UNAVAILABLE') {
+          setFeedback({
+            type: 'error',
+            text: tr(
+              'وحدة تسجيل الدخول الأصلية لـ Android غير مدمجة في هذه النسخة من الـ APK. أعد بناء APK وتثبيته.',
+              'Le module natif Google Auth n’est pas présent dans cet APK. Reconstruisez et réinstallez l’APK.'
+            ),
+          });
+        } else {
+          setFeedback({
+            type: 'error',
+            text: tr(
+              `تعذّر ربط Google Drive (${err.code}). تحقق من إعدادات Google Cloud وحاول مرة أخرى.`,
+              `Impossible de connecter Google Drive (${err.code}). Vérifiez la configuration et réessayez.`
+            ),
+          });
+        }
+      } else {
+        setFeedback({
+          type: 'error',
+          text: tr(
+            'تعذّر إتمام تسجيل الدخول إلى Google Drive. حاول مرة أخرى.',
+            'Échec de la connexion à Google Drive. Veuillez réessayer.'
+          ),
+        });
+      }
     } finally {
       setIsSigningIn(false);
     }
@@ -642,6 +707,39 @@ export function GoogleDriveBackupCard({
           )}
           <div className="min-w-0 flex-1">
             <p>{feedback.text}</p>
+            {authDiagnostic && (
+              <div className="mt-2 rounded-lg bg-navy-950/70 border border-red-500/25 p-2.5 space-y-1.5 text-[10px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-gray-400">Package:</span>
+                  <span className="font-mono text-gray-200 select-all" dir="ltr">
+                    {authDiagnostic.packageName}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  <span className="text-gray-400 block">SHA-1:</span>
+                  <code className="block font-mono text-[10px] text-cyan-300 break-all select-all" dir="ltr">
+                    {authDiagnostic.sha1}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(authDiagnostic.sha1).then(() => {
+                      setCopiedSha1(true);
+                      window.setTimeout(() => setCopiedSha1(false), 2000);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 font-bold text-cyan-200 hover:bg-cyan-500/20"
+                >
+                  {copiedSha1 ? <Check size={11} /> : <Copy size={11} />}
+                  <span>
+                    {copiedSha1
+                      ? tr('تم نسخ SHA-1', 'SHA-1 copié')
+                      : tr('نسخ بصمة SHA-1', 'Copier SHA-1')}
+                  </span>
+                </button>
+              </div>
+            )}
             {incompleteUploadId && (
               <button
                 type="button"
