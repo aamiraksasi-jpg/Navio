@@ -286,6 +286,10 @@ export function GoogleDriveBackupCard({
       });
     } catch (err) {
       if (err instanceof GoogleDriveAuthError) {
+        const codeTag =
+          typeof err.statusCode === 'number' && err.statusCode >= 0
+            ? `[${err.code} / ${err.statusCode}]`
+            : `[${err.code}]`;
         if (err.code === 'DEVELOPER_ERROR') {
           if (err.sha1) {
             setAuthDiagnostic({
@@ -296,48 +300,76 @@ export function GoogleDriveBackupCard({
           setFeedback({
             type: 'error',
             text: tr(
-              'يتطلب تطبيق Android تسجيل معرّف OAuth من نوع Android في Google Cloud لنطاق com.fibernexa.app مع بصمة SHA-1 الموضحة أدناه وتفعيل Google Drive API.',
-              'L’APK Android nécessite un ID client OAuth Android dans Google Cloud pour com.fibernexa.app avec l’empreinte SHA-1 ci-dessous et Google Drive API activée.'
+              `يتطلب تطبيق Android تسجيل معرّف OAuth من نوع Android في Google Cloud لنطاق com.fibernexa.app مع بصمة SHA-1 أدناه وتفعيل Google Drive API. ${codeTag}`,
+              `L’APK Android nécessite un ID client OAuth Android dans Google Cloud pour com.fibernexa.app avec l’empreinte SHA-1 ci-dessous et Google Drive API activée. ${codeTag}`
             ),
           });
         } else if (err.code === 'CANCELLED') {
+          if (err.sha1) {
+            setAuthDiagnostic({
+              packageName: err.packageName || 'com.fibernexa.app',
+              sha1: err.sha1,
+            });
+            setFeedback({
+              type: 'error',
+              text: tr(
+                `تم إلغاء تسجيل الدخول أو رفضه من Google Play Services ${codeTag}. إن لم تقم بالإلغاء، تأكد في Google Cloud (مشروع lateral-store-q5zxv) من تفعيل Google Drive API، وإضافة معرّف OAuth Android باسم الحزمة وبصمة SHA-1 أدناه، وإضافة بريدك ضمن Test users.`,
+                `Connexion annulée ou refusée par Google Play Services ${codeTag}. Vérifiez dans Google Cloud (lateral-store-q5zxv) que Google Drive API est activée, que le client OAuth Android utilise le package/SHA-1 ci-dessous et que votre compte est dans Test users.`
+              ),
+            });
+          } else {
+            setFeedback({
+              type: 'error',
+              text: tr(
+                `تم إلغاء تسجيل الدخول إلى Google Drive. ${codeTag}`,
+                `Connexion à Google Drive annulée. ${codeTag}`
+              ),
+            });
+          }
+        } else if (err.code === 'PLAY_SERVICES_UNAVAILABLE') {
           setFeedback({
             type: 'error',
             text: tr(
-              'تم إلغاء تسجيل الدخول إلى Google Drive.',
-              'Connexion à Google Drive annulée.'
+              `خدمات Google Play غير متوفرة أو تحتاج إلى تحديث على هذا الجهاز. ${codeTag}`,
+              `Google Play Services indisponible ou obsolète sur cet appareil. ${codeTag}`
             ),
           });
         } else if (err.code === 'POPUP_BLOCKED') {
           setFeedback({
             type: 'error',
             text: tr(
-              'تم حظر النافذة المنبثقة. اسمح بالنوافذ المنبثقة في المتصفح وحاول مرة أخرى.',
-              'Fenêtre pop-up bloquée. Autorisez les pop-ups puis réessayez.'
+              `تم حظر النافذة المنبثقة. اسمح بالنوافذ المنبثقة في المتصفح وحاول مرة أخرى. ${codeTag}`,
+              `Fenêtre pop-up bloquée. Autorisez les pop-ups puis réessayez. ${codeTag}`
             ),
           });
         } else if (err.code === 'NETWORK_ERROR') {
           setFeedback({
             type: 'error',
             text: tr(
-              'تعذّر الاتصال بخدمة تسجيل الدخول بسبب مشكلة في الشبكة.',
-              'Impossible de joindre le service de connexion (erreur réseau).'
+              `تعذّر الاتصال بخدمة تسجيل الدخول بسبب مشكلة في الشبكة. ${codeTag}`,
+              `Impossible de joindre le service de connexion (erreur réseau). ${codeTag}`
             ),
           });
         } else if (err.code === 'PLUGIN_UNAVAILABLE') {
           setFeedback({
             type: 'error',
             text: tr(
-              'وحدة تسجيل الدخول الأصلية لـ Android غير مدمجة في هذه النسخة من الـ APK. أعد بناء APK وتثبيته.',
-              'Le module natif Google Auth n’est pas présent dans cet APK. Reconstruisez et réinstallez l’APK.'
+              `وحدة تسجيل الدخول الأصلية لـ Android غير مدمجة في هذه النسخة من الـ APK. أعد بناء APK وتثبيته. ${codeTag}`,
+              `Le module natif Google Auth n’est pas présent dans cet APK. Reconstruisez et réinstallez l’APK. ${codeTag}`
             ),
           });
         } else {
+          if (err.sha1) {
+            setAuthDiagnostic({
+              packageName: err.packageName || 'com.fibernexa.app',
+              sha1: err.sha1,
+            });
+          }
           setFeedback({
             type: 'error',
             text: tr(
-              `تعذّر ربط Google Drive (${err.code}). تحقق من إعدادات Google Cloud وحاول مرة أخرى.`,
-              `Impossible de connecter Google Drive (${err.code}). Vérifiez la configuration et réessayez.`
+              `تعذّر ربط Google Drive ${codeTag}. تحقق من إعدادات Google Cloud وحاول مرة أخرى.`,
+              `Impossible de connecter Google Drive ${codeTag}. Vérifiez la configuration et réessayez.`
             ),
           });
         }

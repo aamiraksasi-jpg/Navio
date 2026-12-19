@@ -90,23 +90,86 @@ jobs:
           grep -q 'registerPlugin(NavioPdfExportPlugin.class);' android/app/src/main/java/com/fibernexa/app/MainActivity.java
           test -f android/app/src/main/java/com/fibernexa/app/NavioGoogleAuthPlugin.java
           grep -q 'registerPlugin(NavioGoogleAuthPlugin.class);' android/app/src/main/java/com/fibernexa/app/MainActivity.java
+          grep -q 'google_web_client_id' android/app/src/main/res/values/strings.xml
           grep -q 'applicationId "com.fibernexa.app"' android/app/build.gradle
+
+      - name: Decode permanent signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          [ -z "${KEYSTORE_BASE64}" ] && MISSING="$MISSING KEYSTORE_BASE64"
+          [ -z "${KEYSTORE_PASSWORD}" ] && MISSING="$MISSING KEYSTORE_PASSWORD"
+          [ -z "${KEY_ALIAS}" ] && MISSING="$MISSING KEY_ALIAS"
+          [ -z "${KEY_PASSWORD}" ] && MISSING="$MISSING KEY_PASSWORD"
+
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required GitHub Secrets for permanent APK signing:$MISSING"
+            echo "Add them in GitHub -> Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/navio-signing.jks"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
+          # Verify the keystore opens cleanly and extract permanent SHA-1 / SHA-256
+          CERT_INFO="$(keytool -list -v -keystore "$KEYSTORE_PATH" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS")"
+          SHA1="$(printf '%s\n' "$CERT_INFO" | awk '/SHA1:/{print $2; exit}')"
+          SHA256="$(printf '%s\n' "$CERT_INFO" | awk '/SHA256:/{print $2; exit}')"
+
+          echo "============================================================"
+          echo "NAVIO Permanent Signing Certificate"
+          echo "Package name : com.fibernexa.app"
+          echo "SHA1         : $SHA1"
+          echo "SHA256       : $SHA256"
+          echo "============================================================"
+
+          {
+            echo "### NAVIO Permanent Signing Certificate"
+            echo "- **Package name:** \`com.fibernexa.app\`"
+            echo "- **SHA-1:** \`$SHA1\`"
+            echo "- **SHA-256:** \`$SHA256\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build Debug APK
+        env:
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x android/gradlew
           cd android && ./gradlew assembleDebug --no-daemon
 
-      - name: Verify Debug APK output
+      - name: Verify Debug APK output and signing certificate
         run: |
+          set -euo pipefail
           APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK_PATH"
           ls -lh "$APK_PATH"
           unzip -l "$APK_PATH" | grep -E 'classes.*\.dex|assets/public/index\.html'
-          keytool -printcert -jarfile "$APK_PATH" | grep -E 'SHA1:|SHA256:' || true
+
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          if [ -x "$APKSIGNER" ]; then
+            echo "---- APK Signature (apksigner) ----"
+            "$APKSIGNER" verify --print-certs "$APK_PATH" | grep -E 'SHA-1|SHA-256|DN:'
+          else
+            echo "---- APK Signature (keytool) ----"
+            keytool -printcert -jarfile "$APK_PATH" | grep -E 'SHA1:|SHA256:'
+          fi
+
+      - name: Remove temporary keystore file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/navio-signing.jks"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4

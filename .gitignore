@@ -21,3 +21,7 @@ dist-ssr
 *.sln
 *.sw?
 .env
+*.jks
+*.keystore
+*.jks.b64
+*.keystore.b64

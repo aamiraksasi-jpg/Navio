@@ -18,12 +18,15 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginConfig;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.android.gms.auth.api.identity.AuthorizationClient;
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.common.ConnectionResult;
+import com.google.android.gms.common.GoogleApiAvailability;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.common.api.CommonStatusCodes;
 import com.google.android.gms.common.api.Scope;
@@ -40,7 +43,7 @@ import java.util.List;
 @CapacitorPlugin(name = "NavioGoogleAuth")
 public class NavioGoogleAuthPlugin extends Plugin {
     private static final String TAG = "NavioGoogleAuth";
-    private static final String DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+    private static final String DEFAULT_DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
     private static final String LAUNCHER_KEY = "navio_google_drive_auth_launcher";
 
     private ActivityResultLauncher<IntentSenderRequest> authLauncher;
@@ -77,12 +80,25 @@ public class NavioGoogleAuthPlugin extends Plugin {
             return;
         }
 
+        int playServicesStatus = GoogleApiAvailability.getInstance()
+            .isGooglePlayServicesAvailable(activity);
+        if (playServicesStatus != ConnectionResult.SUCCESS) {
+            JSObject diag = buildDiagnosticObject(playServicesStatus);
+            call.reject(
+                "Google Play Services unavailable (status " + playServicesStatus + ")",
+                "PLAY_SERVICES_UNAVAILABLE",
+                diag
+            );
+            return;
+        }
+
         if (pendingCall != null) {
-            pendingCall.reject("Superseded by a new sign-in request", "CANCELLED");
+            pendingCall.reject("Superseded by a new sign-in request", "CANCELLED", buildDiagnosticObject(-1));
             pendingCall = null;
         }
 
-        List<Scope> scopes = Collections.singletonList(new Scope(DRIVE_FILE_SCOPE));
+        String requestedScope = resolveDriveScope();
+        List<Scope> scopes = Collections.singletonList(new Scope(requestedScope));
         AuthorizationRequest request = AuthorizationRequest.builder()
             .setRequestedScopes(scopes)
             .build();
@@ -95,9 +111,7 @@ public class NavioGoogleAuthPlugin extends Plugin {
 
     @PluginMethod
     public void getAppSignatureSha1(PluginCall call) {
-        JSObject ret = new JSObject();
-        ret.put("packageName", getContext().getPackageName());
-        ret.put("sha1", computeSigningSha1());
+        JSObject ret = buildDiagnosticObject(0);
         call.resolve(ret);
     }
 
@@ -107,20 +121,58 @@ public class NavioGoogleAuthPlugin extends Plugin {
         call.resolve();
     }
 
+    private String resolveServerClientId() {
+        PluginConfig config = getConfig();
+        if (config != null) {
+            String fromConfig = config.getString("serverClientId");
+            if (fromConfig != null && !fromConfig.trim().isEmpty()) {
+                return fromConfig.trim();
+            }
+        }
+        try {
+            return getContext().getString(R.string.google_web_client_id).trim();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String resolveDriveScope() {
+        PluginConfig config = getConfig();
+        if (config != null) {
+            String[] scopes = config.getArray("scopes", new String[0]);
+            if (scopes != null && scopes.length > 0 && scopes[0] != null && !scopes[0].trim().isEmpty()) {
+                return scopes[0].trim();
+            }
+        }
+        return DEFAULT_DRIVE_FILE_SCOPE;
+    }
+
+    private JSObject buildDiagnosticObject(int statusCode) {
+        JSObject data = new JSObject();
+        data.put("statusCode", statusCode);
+        data.put("packageName", getContext().getPackageName());
+        data.put("sha1", computeSigningSha1());
+        String clientId = resolveServerClientId();
+        if (!clientId.isEmpty()) {
+            data.put("serverClientId", clientId);
+        }
+        return data;
+    }
+
     private void handleAuthorizationSuccess(AuthorizationResult result, PluginCall call) {
         if (result == null) {
-            call.reject("Empty authorization result", "UNKNOWN");
+            call.reject("Empty authorization result", "UNKNOWN", buildDiagnosticObject(-1));
             return;
         }
 
         if (result.hasResolution()) {
             PendingIntent pendingIntent = result.getPendingIntent();
             if (pendingIntent == null) {
-                call.reject("Missing authorization consent intent", "UNKNOWN");
+                call.reject("Missing authorization consent intent", "UNKNOWN", buildDiagnosticObject(-1));
                 return;
             }
             if (authLauncher == null) {
-                call.reject("Authorization launcher unavailable", "LAUNCHER_UNAVAILABLE");
+                call.reject("Authorization launcher unavailable", "LAUNCHER_UNAVAILABLE", buildDiagnosticObject(-1));
                 return;
             }
             try {
@@ -150,12 +202,25 @@ public class NavioGoogleAuthPlugin extends Plugin {
         Activity activity = getActivity();
         Intent data = activityResult != null ? activityResult.getData() : null;
         if (activityResult == null || activityResult.getResultCode() != Activity.RESULT_OK || data == null) {
-            call.reject("Sign-in was cancelled", "CANCELLED");
+            if (activity != null && data != null) {
+                try {
+                    Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data);
+                } catch (Exception e) {
+                    rejectWithError(call, e);
+                    return;
+                }
+            }
+            int resCode = activityResult != null ? activityResult.getResultCode() : -1;
+            call.reject(
+                "Sign-in was cancelled or rejected by Google Play Services (resultCode=" + resCode + ")",
+                "CANCELLED",
+                buildDiagnosticObject(resCode)
+            );
             return;
         }
 
         if (activity == null) {
-            call.reject("Activity unavailable", "ACTIVITY_UNAVAILABLE");
+            call.reject("Activity unavailable", "ACTIVITY_UNAVAILABLE", buildDiagnosticObject(-1));
             return;
         }
 
@@ -171,7 +236,7 @@ public class NavioGoogleAuthPlugin extends Plugin {
     private void resolveWithToken(PluginCall call, AuthorizationResult result) {
         String accessToken = result != null ? result.getAccessToken() : null;
         if (accessToken == null || accessToken.isEmpty()) {
-            call.reject("Google did not return an access token", "NO_TOKEN");
+            call.reject("Google did not return an access token", "NO_TOKEN", buildDiagnosticObject(-1));
             return;
         }
         JSObject ret = new JSObject();
@@ -197,16 +262,9 @@ public class NavioGoogleAuthPlugin extends Plugin {
             }
         }
 
-        String sha1 = computeSigningSha1();
-        String pkg = getContext().getPackageName();
         String detail = err != null && err.getMessage() != null ? err.getMessage() : "Authorization failed";
         Log.e(TAG, "Google Drive auth failed [" + code + ", status=" + statusCode + "] " + detail);
-
-        JSObject data = new JSObject();
-        data.put("statusCode", statusCode);
-        data.put("packageName", pkg);
-        data.put("sha1", sha1);
-        call.reject(detail, code, data);
+        call.reject(detail, code, buildDiagnosticObject(statusCode));
     }
 
     @SuppressWarnings("deprecation")

@@ -1,5 +1,11 @@
 apply plugin: 'com.android.application'
 
+def navioKeystorePath = System.getenv('KEYSTORE_PATH') ?: project.findProperty('KEYSTORE_PATH')
+def navioKeystorePassword = System.getenv('KEYSTORE_PASSWORD') ?: project.findProperty('KEYSTORE_PASSWORD')
+def navioKeyAlias = System.getenv('KEY_ALIAS') ?: project.findProperty('KEY_ALIAS')
+def navioKeyPassword = System.getenv('KEY_PASSWORD') ?: project.findProperty('KEY_PASSWORD')
+def hasNavioFixedKeystore = navioKeystorePath && navioKeystorePassword && navioKeyAlias && navioKeyPassword && file(navioKeystorePath).exists()
+
 android {
     namespace = "com.fibernexa.app"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -16,10 +22,28 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (hasNavioFixedKeystore) {
+            navioFixed {
+                storeFile file(navioKeystorePath)
+                storePassword navioKeystorePassword
+                keyAlias navioKeyAlias
+                keyPassword navioKeyPassword
+            }
+        }
+    }
     buildTypes {
+        debug {
+            if (hasNavioFixedKeystore) {
+                signingConfig signingConfigs.navioFixed
+            }
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (hasNavioFixedKeystore) {
+                signingConfig signingConfigs.navioFixed
+            }
         }
     }
 }

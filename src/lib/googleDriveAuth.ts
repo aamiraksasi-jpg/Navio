@@ -165,7 +165,7 @@ export async function googleDriveSignIn(): Promise<{
       const code = raw?.code || 'UNKNOWN';
       let sha1 = raw?.data?.sha1;
       let packageName = raw?.data?.packageName;
-      if (!sha1 && code === 'DEVELOPER_ERROR') {
+      if (!sha1 && (code === 'DEVELOPER_ERROR' || code === 'CANCELLED' || code.startsWith('API_'))) {
         try {
           const sig = await NavioGoogleAuth.getAppSignatureSha1();
           sha1 = sig.sha1;
