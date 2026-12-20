@@ -6,9 +6,9 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   plugins: {
     NavioGoogleAuth: {
-      // Public OAuth 2.0 Web Client ID from Google Cloud project lateral-store-q5zxv
+      // Public OAuth 2.0 Web Client ID from Google Cloud project navio-app (Android/native flow only)
       serverClientId:
-        '343740744538-d3tpa588g0dlt1ts3v2juu5tam2ml1ui.apps.googleusercontent.com',
+        '1020200520534-vddsq0mgcr76hcr5munp6ijltebnpfcm.apps.googleusercontent.com',
       scopes: ['https://www.googleapis.com/auth/drive.file'],
     },
   },

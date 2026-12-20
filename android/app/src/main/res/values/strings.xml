@@ -4,6 +4,6 @@
     <string name="title_activity_main">NAVIO</string>
     <string name="package_name">com.fibernexa.app</string>
     <string name="custom_url_scheme">com.fibernexa.app</string>
-    <string name="google_web_client_id" translatable="false">343740744538-d3tpa588g0dlt1ts3v2juu5tam2ml1ui.apps.googleusercontent.com</string>
+    <string name="google_web_client_id" translatable="false">1020200520534-vddsq0mgcr76hcr5munp6ijltebnpfcm.apps.googleusercontent.com</string>
     <string name="google_drive_scope" translatable="false">https://www.googleapis.com/auth/drive.file</string>
 </resources>

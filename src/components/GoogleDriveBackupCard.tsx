@@ -313,8 +313,8 @@ export function GoogleDriveBackupCard({
             setFeedback({
               type: 'error',
               text: tr(
-                `تم إلغاء تسجيل الدخول أو رفضه من Google Play Services ${codeTag}. إن لم تقم بالإلغاء، تأكد في Google Cloud (مشروع lateral-store-q5zxv) من تفعيل Google Drive API، وإضافة معرّف OAuth Android باسم الحزمة وبصمة SHA-1 أدناه، وإضافة بريدك ضمن Test users.`,
-                `Connexion annulée ou refusée par Google Play Services ${codeTag}. Vérifiez dans Google Cloud (lateral-store-q5zxv) que Google Drive API est activée, que le client OAuth Android utilise le package/SHA-1 ci-dessous et que votre compte est dans Test users.`
+                `تم إلغاء تسجيل الدخول أو رفضه من Google Play Services ${codeTag}. إن لم تقم بالإلغاء، تأكد في Google Cloud (مشروع navio-app) من تفعيل Google Drive API، وإضافة معرّف OAuth Android باسم الحزمة وبصمة SHA-1 أدناه، وإضافة بريدك ضمن Test users.`,
+                `Connexion annulée ou refusée par Google Play Services ${codeTag}. Vérifiez dans Google Cloud (navio-app) que Google Drive API est activée, que le client OAuth Android utilise le package/SHA-1 ci-dessous et que votre compte est dans Test users.`
               ),
             });
           } else {
