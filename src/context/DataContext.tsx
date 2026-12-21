@@ -19,6 +19,7 @@ import {
   MERGE_RULES_EVENT,
   MERGE_RULES_STORAGE_KEY,
 } from '../lib/areaPboRules';
+import { syncCallerIdIndexIfEnabled } from '../lib/callerId';
 import type {
   Customer,
   Fault,
@@ -105,6 +106,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (loading) return;
+    void syncCallerIdIndexIfEnabled(faults, areas, pbos);
+  }, [loading, faults, areas, pbos]);
 
   useEffect(() => {
     const onRulesChange = () => setMergeRules(loadMergeRules());

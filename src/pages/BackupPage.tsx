@@ -29,6 +29,7 @@ import {
 } from '../lib/backupReminder';
 import { PageHeader } from '../components/PageHeader';
 import { GoogleDriveBackupCard } from '../components/GoogleDriveBackupCard';
+import { IncomingCallIdCard } from '../components/IncomingCallIdCard';
 import { getSavedLanguage } from '../lib/i18n';
 
 function formatReminderDate(timestamp: number, lang: 'ar' | 'fr'): string {
@@ -393,6 +394,9 @@ export function BackupPage({
         }}
         onBackupCompleted={(nextReminder) => setReminderState(nextReminder)}
       />
+
+      {/* Incoming Fault Call ID Card */}
+      <IncomingCallIdCard />
 
       {/* Automatic Backup Reminders Card */}
       <div className="card p-4 mb-4">

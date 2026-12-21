@@ -84,12 +84,16 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Verify NavioPdfExportPlugin, NavioGoogleAuthPlugin and appId
+      - name: Verify NavioPdfExportPlugin, NavioGoogleAuthPlugin, NavioCallerIdPlugin and appId
         run: |
           test -f android/app/src/main/java/com/fibernexa/app/NavioPdfExportPlugin.java
           grep -q 'registerPlugin(NavioPdfExportPlugin.class);' android/app/src/main/java/com/fibernexa/app/MainActivity.java
           test -f android/app/src/main/java/com/fibernexa/app/NavioGoogleAuthPlugin.java
           grep -q 'registerPlugin(NavioGoogleAuthPlugin.class);' android/app/src/main/java/com/fibernexa/app/MainActivity.java
+          test -f android/app/src/main/java/com/fibernexa/app/NavioCallerIdStore.java
+          test -f android/app/src/main/java/com/fibernexa/app/NavioIncomingCallReceiver.java
+          test -f android/app/src/main/java/com/fibernexa/app/NavioCallerIdPlugin.java
+          grep -q 'registerPlugin(NavioCallerIdPlugin.class);' android/app/src/main/java/com/fibernexa/app/MainActivity.java
           grep -q 'google_web_client_id' android/app/src/main/res/values/strings.xml
           grep -q 'applicationId "com.fibernexa.app"' android/app/build.gradle
 

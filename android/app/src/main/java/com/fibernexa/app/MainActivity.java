@@ -8,6 +8,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(NavioPdfExportPlugin.class);
         registerPlugin(NavioGoogleAuthPlugin.class);
+        registerPlugin(NavioCallerIdPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
