@@ -149,12 +149,14 @@ export function sanitizePboRecord(pbo: Pbo): Pbo {
       pbo.locationUpdatedAt > 0
         ? pbo.locationUpdatedAt
         : undefined;
+    const note = typeof pbo.locationNote === 'string' && pbo.locationNote.trim() ? pbo.locationNote.trim() : undefined;
     return {
       ...pbo,
       lat: roundCoord(pbo.lat),
       lng: roundCoord(pbo.lng),
       ...(accuracy !== undefined ? { locationAccuracy: accuracy } : {}),
       ...(updatedAt !== undefined ? { locationUpdatedAt: updatedAt } : {}),
+      ...(note !== undefined ? { locationNote: note } : {}),
     };
   }
 
@@ -162,7 +164,8 @@ export function sanitizePboRecord(pbo: Pbo): Pbo {
     pbo.lat === undefined &&
     pbo.lng === undefined &&
     pbo.locationAccuracy === undefined &&
-    pbo.locationUpdatedAt === undefined
+    pbo.locationUpdatedAt === undefined &&
+    pbo.locationNote === undefined
   ) {
     return pbo;
   }
@@ -172,5 +175,6 @@ export function sanitizePboRecord(pbo: Pbo): Pbo {
   delete clean.lng;
   delete clean.locationAccuracy;
   delete clean.locationUpdatedAt;
+  delete clean.locationNote;
   return clean;
 }

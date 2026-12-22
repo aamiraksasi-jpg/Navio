@@ -17,6 +17,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   EyeOff,
+  Map as MapIcon,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -1028,11 +1029,13 @@ export function AreasPage({
   initialPboId,
   targetNonce,
   onOpenFaults,
+  onOpenMap,
 }: {
   initialAreaId?: string | null;
   initialPboId?: string | null;
   targetNonce?: number;
   onOpenFaults?: (filter: FaultsFilter) => void;
+  onOpenMap?: (focusPboId?: string | null) => void;
 }) {
   const { areas, pbos, faults, customers, mergeRules, ignoredSuggestions, loading, refresh } = useData();
   const { tr } = useLanguage();
@@ -1388,17 +1391,29 @@ export function AreasPage({
           subtitle={tr(`${areas.length} حي - ${pbos.length} علبة PBO`, `${areas.length} zones · ${pbos.length} PBO`)}
           icon={Network}
           action={
-            <button
-              type="button"
-              onClick={() => {
-                setEditingArea(null);
-                setAreaFormOpen(true);
-              }}
-              className="btn-primary !px-3.5"
-            >
-              <Plus size={17} />
-              <span className="text-xs">{tr('حي', 'Zone')}</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              {onOpenMap && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMap(null)}
+                  className="btn-ghost !px-3 !min-h-[40px] border border-cyan-500/35 text-cyan-300 hover:bg-cyan-500/10"
+                >
+                  <MapIcon size={16} />
+                  <span className="text-xs font-bold">{tr('الخريطة', 'Carte')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingArea(null);
+                  setAreaFormOpen(true);
+                }}
+                className="btn-primary !px-3.5"
+              >
+                <Plus size={17} />
+                <span className="text-xs">{tr('حي', 'Zone')}</span>
+              </button>
+            </div>
           }
         />
 

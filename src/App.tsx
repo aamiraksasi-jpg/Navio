@@ -23,8 +23,9 @@ import { BackupPage } from './pages/BackupPage';
 import { VisitsPage } from './pages/VisitsPage';
 import { NotebookPage } from './pages/NotebookPage';
 import { ScanPage } from './pages/ScanPage';
+import { MapPage } from './pages/MapPage';
 
-type AppPage = PageId | 'visits' | 'notebook' | 'scan';
+type AppPage = PageId | 'visits' | 'notebook' | 'scan' | 'map';
 
 function AppContent() {
   const { loading, customers, faults, visits, neighborhoods, faultTypes, areas, pbos, scanSheets } =
@@ -62,6 +63,10 @@ function AppContent() {
   });
   const [scanTarget, setScanTarget] = useState<{ sheetId: string | null; nonce: number }>({
     sheetId: null,
+    nonce: 0,
+  });
+  const [mapTarget, setMapTarget] = useState<{ pboId: string | null; nonce: number }>({
+    pboId: null,
     nonce: 0,
   });
 
@@ -129,6 +134,13 @@ function AppContent() {
     setReturnPage(from);
     setScanTarget({ sheetId, nonce: nextNonce() });
     setPage('scan');
+    window.scrollTo({ top: 0 });
+  };
+
+  const openMap = (pboId: string | null = null, from: PageId = 'areas') => {
+    setReturnPage(from);
+    setMapTarget({ pboId, nonce: nextNonce() });
+    setPage('map');
     window.scrollTo({ top: 0 });
   };
 
@@ -215,7 +227,9 @@ function AppContent() {
   };
 
   const activeNavTab: PageId =
-    page === 'visits' || page === 'notebook' || page === 'scan' ? returnPage : page;
+    page === 'visits' || page === 'notebook' || page === 'scan' || page === 'map'
+      ? returnPage
+      : page;
 
   return (
     <div className="min-h-screen bg-navy-900">
@@ -256,6 +270,7 @@ function AppContent() {
             onOpenArea={openArea}
             onOpenPbo={openPbo}
             onOpenScanSheet={(sheetId) => openScan(sheetId, 'faults')}
+            onOpenMap={(pboId) => openMap(pboId, 'faults')}
           />
         )}
         {page === 'areas' && (
@@ -264,6 +279,7 @@ function AppContent() {
             initialPboId={areasTarget.pboId}
             targetNonce={areasTarget.nonce}
             onOpenFaults={(f) => openFaults({ dateScope: 'all', ...f })}
+            onOpenMap={(pboId) => openMap(pboId ?? null, 'areas')}
           />
         )}
         {page === 'search' && (
@@ -312,8 +328,17 @@ function AppContent() {
             onOpenFaults={(f) => openFaults({ dateScope: 'all', ...f })}
           />
         )}
+        {page === 'map' && (
+          <MapPage
+            initialFocusPboId={mapTarget.pboId}
+            targetNonce={mapTarget.nonce}
+            onBack={goBackFromSubPage}
+          />
+        )}
       </div>
-      <BottomNav active={activeNavTab} onChange={navigate} backupReminderDue={isBackupDue} />
+      {page !== 'map' && (
+        <BottomNav active={activeNavTab} onChange={navigate} backupReminderDue={isBackupDue} />
+      )}
     </div>
   );
 }

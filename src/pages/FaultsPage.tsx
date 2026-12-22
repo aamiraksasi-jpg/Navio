@@ -590,11 +590,13 @@ export function FaultsPage({
   onOpenArea,
   onOpenPbo,
   onOpenScanSheet,
+  onOpenMap,
 }: {
   initialFilter?: FaultsFilter;
   onOpenArea?: (areaId: string) => void;
   onOpenPbo?: (pboId: string) => void;
   onOpenScanSheet?: (sheetId: string) => void;
+  onOpenMap?: (pboId: string) => void;
 }) {
   const { faults, areas, pbos, loading, refresh } = useData();
   const { t, tr } = useLanguage();
@@ -1160,6 +1162,7 @@ export function FaultsPage({
           }}
           onOpenFault={(f) => setSelectedFault(f)}
           onOpenScanSheet={onOpenScanSheet}
+          onOpenMap={onOpenMap}
         />
       )}
 
@@ -1221,6 +1224,7 @@ export function FaultsPage({
         fallbackPboNumber={pboLocationTarget?.fallbackPboNumber}
         onClose={() => setPboLocationTarget(null)}
         onSaved={refresh}
+        onShowOnMap={onOpenMap ? (targetPbo) => onOpenMap(targetPbo.id) : undefined}
       />
 
       <PhotoViewer

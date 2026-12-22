@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   X,
   Link2,
+  Map as MapIcon,
 } from 'lucide-react';
 import type { Area, Pbo } from '../lib/types';
 import {
@@ -59,6 +60,7 @@ interface PboLocationModalProps {
   fallbackPboNumber?: string;
   onClose: () => void;
   onSaved: () => Promise<void> | void;
+  onShowOnMap?: (pbo: Pbo) => void;
 }
 
 type Feedback = {
@@ -88,6 +90,7 @@ export function PboLocationModal({
   fallbackPboNumber,
   onClose,
   onSaved,
+  onShowOnMap,
 }: PboLocationModalProps) {
   const { lang, tr } = useLanguage();
   const [input, setInput] = useState('');
@@ -465,9 +468,23 @@ export function PboLocationModal({
               </button>
             </div>
 
-            {/* Action row: Go to box (geo:) + Delete */}
+            {/* Action row: Go to box (geo:) + Show on Map + Delete */}
             {pboHasLocation && (
-              <div className="flex gap-2 pt-1">
+              <div className="space-y-2 pt-1">
+                {onShowOnMap && pbo && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onShowOnMap(pbo);
+                    }}
+                    className="w-full min-h-[40px] rounded-xl bg-navy-900/80 border border-cyan-400/50 text-cyan-200 hover:bg-cyan-500/15 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <MapIcon size={14} />
+                    <span>{tr('عرض على الخريطة', 'Voir sur la carte')}</span>
+                  </button>
+                )}
+                <div className="flex gap-2">
                 {geoHref && (
                   <a
                     href={geoHref}
@@ -499,6 +516,7 @@ export function PboLocationModal({
                     <span>{tr('تأكيد الحذف', 'Confirmer')}</span>
                   </button>
                 )}
+                </div>
               </div>
             )}
 

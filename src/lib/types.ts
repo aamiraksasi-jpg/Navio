@@ -136,6 +136,7 @@ export type Pbo = {
   lng?: number;
   locationAccuracy?: number;
   locationUpdatedAt?: number;
+  locationNote?: string;
   createdAt: number;
   updatedAt: number;
 };

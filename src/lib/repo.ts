@@ -18,6 +18,7 @@ import {
   type DriveBackupSettings,
 } from './googleDriveService';
 import { isValidLatLng, roundCoord, sanitizePboRecord } from './pboLocation';
+import { loadMapNotes, sanitizeMapNotes, saveMapNotes, type MapNote } from './mapNotes';
 import type { Customer, Fault, Visit, Neighborhood, FaultType, FaultStatus, VisitStatus, Photo, Schema, Area, Pbo, ScanSheet, MergeRule, IgnoredSuggestion, EntitySource } from './types';
 
 export function uid(): string {
@@ -53,6 +54,7 @@ export interface BackupData {
     scanSheets?: ScanSheet[];
     mergeRules?: MergeRule[];
     ignoredSuggestions?: IgnoredSuggestion[];
+    mapNotes?: MapNote[];
     settings?: {
       lang?: AppLang;
       backupReminder?: BackupReminderState;
@@ -227,7 +229,7 @@ export const savePbo = async (
 export const deletePbo = (id: string) => remove('pbos', id);
 export const savePboLocation = async (
   id: string,
-  coords: { lat: number; lng: number; locationAccuracy?: number }
+  coords: { lat: number; lng: number; locationAccuracy?: number; locationNote?: string }
 ): Promise<Pbo> => {
   const prev = await getPbo(id);
   if (!prev) throw new Error('pbo-not-found');
@@ -251,6 +253,11 @@ export const savePboLocation = async (
   } else {
     delete record.locationAccuracy;
   }
+  if (coords.locationNote !== undefined) {
+    const trimmed = coords.locationNote.trim();
+    if (trimmed) record.locationNote = trimmed;
+    else delete record.locationNote;
+  }
   await put('pbos', record);
   return record;
 };
@@ -262,6 +269,7 @@ export const clearPboLocation = async (id: string): Promise<Pbo> => {
   delete record.lng;
   delete record.locationAccuracy;
   delete record.locationUpdatedAt;
+  delete record.locationNote;
   await put('pbos', record);
   return record;
 };
@@ -573,6 +581,7 @@ export async function exportBackup(): Promise<Blob> {
 
   const mergeRules = loadMergeRules();
   const ignoredSuggestions = loadIgnoredSuggestions();
+  const mapNotes = loadMapNotes();
   let lang: AppLang | undefined;
   try {
     const rawLang = typeof window !== 'undefined' ? window.localStorage.getItem(LANGUAGE_STORAGE_KEY) : null;
@@ -602,6 +611,7 @@ export async function exportBackup(): Promise<Blob> {
       scanSheets,
       mergeRules,
       ignoredSuggestions,
+      mapNotes,
       settings,
     },
   };
@@ -709,6 +719,10 @@ export async function restoreBackup(file: File): Promise<void> {
 
   if (rawIgnoredSuggestions) {
     saveIgnoredSuggestions(sanitizeIgnoredSuggestions(rawIgnoredSuggestions));
+  }
+
+  if (parsed.data.mapNotes !== undefined && parsed.data.mapNotes !== null) {
+    saveMapNotes(sanitizeMapNotes(parsed.data.mapNotes));
   }
 
   if (parsed.data.settings && typeof parsed.data.settings === 'object') {

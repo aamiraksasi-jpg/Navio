@@ -563,6 +563,7 @@ export function FaultDetailView({
   onOpenFaultsByStatus,
   onOpenFault,
   onOpenScanSheet,
+  onOpenMap,
 }: {
   fault: Fault;
   onClose: () => void;
@@ -575,6 +576,7 @@ export function FaultDetailView({
   onOpenFaultsByStatus?: (status: FaultStatus) => void;
   onOpenFault?: (fault: Fault) => void;
   onOpenScanSheet?: (sheetId: string) => void;
+  onOpenMap?: (pboId: string) => void;
 }) {
   const { areas, pbos, customers, faults, scanSheets, refresh } = useData();
   const { lang, t, tr } = useLanguage();
@@ -1403,6 +1405,14 @@ export function FaultDetailView({
         fallbackPboNumber={pbo?.number || liveFault.pboNumber}
         onClose={() => setPboLocationOpen(false)}
         onSaved={refresh}
+        onShowOnMap={
+          onOpenMap
+            ? (targetPbo) => {
+                onClose();
+                onOpenMap(targetPbo.id);
+              }
+            : undefined
+        }
       />
     </>
   );
