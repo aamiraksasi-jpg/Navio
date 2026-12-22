@@ -132,6 +132,10 @@ export type Pbo = {
   originalAreaId?: string;
   originalAreaCode?: string;
   originalNumber?: string;
+  lat?: number;
+  lng?: number;
+  locationAccuracy?: number;
+  locationUpdatedAt?: number;
   createdAt: number;
   updatedAt: number;
 };

@@ -66,6 +66,8 @@ import {
   getWaitDateColorStyle,
 } from '../lib/signalAndWait';
 import { PhotoViewer } from './PhotoViewer';
+import { PboLocationModal, TablerSatelliteIcon } from './PboLocationModal';
+import { hasPboLocation } from '../lib/pboLocation';
 import { SignalBadge } from './SignalBadge';
 import { FaultStatusBadge, VisitStatusBadge } from './StatusBadge';
 
@@ -586,6 +588,7 @@ export function FaultDetailView({
   const [completingFault, setCompletingFault] = useState<Fault | null>(null);
   const [transferringFault, setTransferringFault] = useState<Fault | null>(null);
   const [returningFault, setReturningFault] = useState<Fault | null>(null);
+  const [pboLocationOpen, setPboLocationOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
 
   const photoUrls = usePhotoUrls(liveFault.photos);
@@ -1034,24 +1037,56 @@ export function FaultDetailView({
 
             <div className="bg-navy-900/60 border border-navy-600/50 rounded-xl p-2.5">
               <p className="text-[10px] text-gray-500 mb-1">{tr('صندوق PBO', 'Boîte PBO')}</p>
-              {pbo && onOpenPbo ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenPbo(pbo.id);
-                  }}
-                  className="inline-flex items-center gap-1 text-sm font-bold text-cyan-300 hover:text-cyan-200 active:scale-[0.98] transition-all"
-                >
-                  <Hash size={13} />
-                  <span>PBO {pbo.number}</span>
-                  <ChevronLeft size={13} className="ltr:rotate-180" />
-                </button>
-              ) : (
-                <p className="text-sm font-semibold text-cyan-300">
-                  {pbo?.number || liveFault.pboNumber ? `PBO ${pbo?.number || liveFault.pboNumber}` : t.common.unknown}
-                </p>
-              )}
+              <div className="flex items-center justify-between gap-1.5">
+                {pbo && onOpenPbo ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenPbo(pbo.id);
+                    }}
+                    className="inline-flex items-center gap-1 text-sm font-bold text-cyan-300 hover:text-cyan-200 active:scale-[0.98] transition-all min-w-0 truncate"
+                  >
+                    <Hash size={13} className="shrink-0" />
+                    <span className="truncate">PBO {pbo.number}</span>
+                    <ChevronLeft size={13} className="ltr:rotate-180 shrink-0" />
+                  </button>
+                ) : (
+                  <p className="text-sm font-semibold text-cyan-300 truncate">
+                    {pbo?.number || liveFault.pboNumber ? `PBO ${pbo?.number || liveFault.pboNumber}` : t.common.unknown}
+                  </p>
+                )}
+                {(pbo || liveFault.pboNumber) && (
+                  <button
+                    type="button"
+                    onClick={() => setPboLocationOpen(true)}
+                    aria-label={
+                      hasPboLocation(pbo)
+                        ? tr('عرض/تحديث موقع PBO', 'Voir/modifier la position PBO')
+                        : tr('تسجيل موقع PBO', 'Enregistrer la position PBO')
+                    }
+                    title={
+                      hasPboLocation(pbo)
+                        ? tr('موقع الصندوق مسجّل', 'Position de la boîte enregistrée')
+                        : tr('لا يوجد موقع مسجّل للصندوق', 'Aucune position enregistrée')
+                    }
+                    className={`w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
+                      hasPboLocation(pbo)
+                        ? 'text-[#39FF14] bg-[#39FF14]/15 hover:bg-[#39FF14]/25'
+                        : 'text-[#5B6B82] bg-navy-800 hover:text-[#5B6B82]/80'
+                    }`}
+                  >
+                    <TablerSatelliteIcon
+                      size={16}
+                      className={
+                        hasPboLocation(pbo)
+                          ? 'drop-shadow-[0_0_6px_rgba(57,255,20,0.65)]'
+                          : ''
+                      }
+                    />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1359,6 +1394,15 @@ export function FaultDetailView({
           setReturningFault(null);
           await refresh();
         }}
+      />
+
+      <PboLocationModal
+        open={pboLocationOpen}
+        pbo={pbo ?? null}
+        area={area ?? null}
+        fallbackPboNumber={pbo?.number || liveFault.pboNumber}
+        onClose={() => setPboLocationOpen(false)}
+        onSaved={refresh}
       />
     </>
   );

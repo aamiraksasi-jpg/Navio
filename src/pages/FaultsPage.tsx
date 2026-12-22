@@ -47,6 +47,8 @@ import {
 import type { Area, Fault, FaultStatus, Pbo, Photo } from '../lib/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CallButton } from '../components/CallButton';
+import { PboLocationModal, TablerSatelliteIcon } from '../components/PboLocationModal';
+import { hasPboLocation } from '../lib/pboLocation';
 import {
   CompleteFaultModal,
   ReturnTransferModal,
@@ -114,6 +116,7 @@ function FaultCard({
   onOpenLine,
   onOpenArea,
   onOpenPbo,
+  onOpenPboLocation,
   onFilterType,
   onFilterStatus,
   onFilterTeam,
@@ -133,6 +136,7 @@ function FaultCard({
   onOpenLine: () => void;
   onOpenArea?: (areaId: string) => void;
   onOpenPbo?: (pboId: string) => void;
+  onOpenPboLocation?: (target: { pbo: Pbo | null; area?: Area; fallbackPboNumber?: string }) => void;
   onFilterType: (type: string) => void;
   onFilterStatus: (status: FaultStatus) => void;
   onFilterTeam: (team: string) => void;
@@ -242,24 +246,63 @@ function FaultCard({
           </span>
         )}
 
-        {pbo && onOpenPbo ? (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenPbo(pbo.id);
-            }}
-            className="text-cyan-300 hover:text-cyan-200 shrink-0 inline-flex items-center gap-1 font-bold transition-colors"
-          >
-            <Hash size={11} />
-            PBO {pboText}
-          </button>
-        ) : (
-          <span className="text-cyan-300 shrink-0 inline-flex items-center gap-1">
-            <Hash size={11} />
-            PBO {pboText}
-          </span>
-        )}
+        <div className="shrink-0 inline-flex items-center gap-1.5">
+          {pbo && onOpenPbo ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPbo(pbo.id);
+              }}
+              className="text-cyan-300 hover:text-cyan-200 shrink-0 inline-flex items-center gap-1 font-bold transition-colors"
+            >
+              <Hash size={11} />
+              PBO {pboText}
+            </button>
+          ) : (
+            <span className="text-cyan-300 shrink-0 inline-flex items-center gap-1">
+              <Hash size={11} />
+              PBO {pboText}
+            </span>
+          )}
+          {(pbo || fault.pboNumber) && onOpenPboLocation && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPboLocation({
+                  pbo: pbo ?? null,
+                  area,
+                  fallbackPboNumber: pbo?.number || fault.pboNumber,
+                });
+              }}
+              aria-label={
+                hasPboLocation(pbo)
+                  ? tr('عرض/تحديث موقع PBO', 'Voir/modifier la position PBO')
+                  : tr('تسجيل موقع PBO', 'Enregistrer la position PBO')
+              }
+              title={
+                hasPboLocation(pbo)
+                  ? tr('موقع الصندوق مسجّل', 'Position de la boîte enregistrée')
+                  : tr('لا يوجد موقع مسجّل للصندوق', 'Aucune position enregistrée')
+              }
+              className={`w-6 h-6 rounded-lg inline-flex items-center justify-center transition-colors ${
+                hasPboLocation(pbo)
+                  ? 'text-[#39FF14] bg-[#39FF14]/10 hover:bg-[#39FF14]/20'
+                  : 'text-[#5B6B82] bg-navy-900/50 hover:text-[#5B6B82]/80'
+              }`}
+            >
+              <TablerSatelliteIcon
+                size={14}
+                className={
+                  hasPboLocation(pbo)
+                    ? 'drop-shadow-[0_0_5px_rgba(57,255,20,0.65)]'
+                    : ''
+                }
+              />
+            </button>
+          )}
+        </div>
       </div>
 
       {(fault.faultType ||
@@ -578,6 +621,11 @@ export function FaultsPage({
   const [completingFault, setCompletingFault] = useState<Fault | null>(null);
   const [transferringFault, setTransferringFault] = useState<Fault | null>(null);
   const [returningFault, setReturningFault] = useState<Fault | null>(null);
+  const [pboLocationTarget, setPboLocationTarget] = useState<{
+    pboId: string | null;
+    area?: Area;
+    fallbackPboNumber?: string;
+  } | null>(null);
 
   const filterNonce = initialFilter?.nonce;
   const filterStatus = initialFilter?.status;
@@ -1051,6 +1099,13 @@ export function FaultsPage({
               }}
               onOpenArea={onOpenArea}
               onOpenPbo={onOpenPbo}
+              onOpenPboLocation={({ pbo: targetPbo, area: targetArea, fallbackPboNumber }) =>
+                setPboLocationTarget({
+                  pboId: targetPbo?.id ?? null,
+                  area: targetArea,
+                  fallbackPboNumber,
+                })
+              }
               onFilterType={(type) => setFaultTypeFilter((cur) => (cur === type ? '' : type))}
               onFilterStatus={(st) => setStatusFilter((cur) => (cur === st ? 'all' : st))}
               onFilterTeam={(team) =>
@@ -1153,6 +1208,19 @@ export function FaultsPage({
           setReturningFault(null);
           await refresh();
         }}
+      />
+
+      <PboLocationModal
+        open={Boolean(pboLocationTarget)}
+        pbo={
+          pboLocationTarget?.pboId
+            ? pbos.find((item) => item.id === pboLocationTarget.pboId) ?? null
+            : null
+        }
+        area={pboLocationTarget?.area ?? null}
+        fallbackPboNumber={pboLocationTarget?.fallbackPboNumber}
+        onClose={() => setPboLocationTarget(null)}
+        onSaved={refresh}
       />
 
       <PhotoViewer

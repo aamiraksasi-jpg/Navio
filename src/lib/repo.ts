@@ -17,6 +17,7 @@ import {
   sanitizeDriveBackupSettings,
   type DriveBackupSettings,
 } from './googleDriveService';
+import { isValidLatLng, roundCoord, sanitizePboRecord } from './pboLocation';
 import type { Customer, Fault, Visit, Neighborhood, FaultType, FaultStatus, VisitStatus, Photo, Schema, Area, Pbo, ScanSheet, MergeRule, IgnoredSuggestion, EntitySource } from './types';
 
 export function uid(): string {
@@ -224,6 +225,46 @@ export const savePbo = async (
 // Deleting a PBO detaches it from faults/customers but never deletes those records:
 // their text fields (pboNumber) remain as a historical reference.
 export const deletePbo = (id: string) => remove('pbos', id);
+export const savePboLocation = async (
+  id: string,
+  coords: { lat: number; lng: number; locationAccuracy?: number }
+): Promise<Pbo> => {
+  const prev = await getPbo(id);
+  if (!prev) throw new Error('pbo-not-found');
+  if (!isValidLatLng(coords.lat, coords.lng)) throw new Error('invalid-coords');
+  const now = Date.now();
+  const accuracy =
+    typeof coords.locationAccuracy === 'number' &&
+    Number.isFinite(coords.locationAccuracy) &&
+    coords.locationAccuracy >= 0
+      ? Math.round(coords.locationAccuracy * 10) / 10
+      : undefined;
+  const record: Pbo = {
+    ...prev,
+    lat: roundCoord(coords.lat),
+    lng: roundCoord(coords.lng),
+    locationUpdatedAt: now,
+    updatedAt: now,
+  };
+  if (accuracy !== undefined) {
+    record.locationAccuracy = accuracy;
+  } else {
+    delete record.locationAccuracy;
+  }
+  await put('pbos', record);
+  return record;
+};
+export const clearPboLocation = async (id: string): Promise<Pbo> => {
+  const prev = await getPbo(id);
+  if (!prev) throw new Error('pbo-not-found');
+  const record: Pbo = { ...prev, updatedAt: Date.now() };
+  delete record.lat;
+  delete record.lng;
+  delete record.locationAccuracy;
+  delete record.locationUpdatedAt;
+  await put('pbos', record);
+  return record;
+};
 export const listPbosByArea = async (areaId: string) =>
   (await listPbos()).filter((p) => p.areaId === areaId).sort((a, b) => a.number.localeCompare(b.number, 'en', { numeric: true }));
 
@@ -647,7 +688,7 @@ export async function restoreBackup(file: File): Promise<void> {
     bulkPut('faultTypes', rawFaultTypes),
     // Older backup files predate areas/pbos/scanSheets; restore them only when present.
     bulkPut('areas', rawAreas),
-    bulkPut('pbos', rawPbos),
+    bulkPut('pbos', rawPbos.map(sanitizePboRecord)),
     bulkPut('scanSheets', rawScanSheets),
   ]);
 
