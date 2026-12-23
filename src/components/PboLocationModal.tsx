@@ -15,10 +15,12 @@ import type { Area, Pbo } from '../lib/types';
 import {
   buildGeoUri,
   formatCoords,
+  getLocationStatusDisplay,
   hasPboLocation,
   isAccuracyLow,
   parseCoordinatesInput,
   PBO_ACCURACY_WARNING_METERS,
+  PBO_GPS_MEASURED_THRESHOLD_METERS,
 } from '../lib/pboLocation';
 import { clearPboLocation, savePboLocation } from '../lib/repo';
 import { useLanguage } from '../context/LanguageContext';
@@ -149,10 +151,13 @@ export function PboLocationModal({
             typeof accuracy === 'number' && Number.isFinite(accuracy)
               ? Math.round(accuracy * 10) / 10
               : undefined;
+          const autoMeasured =
+            accRounded !== undefined && accRounded < PBO_GPS_MEASURED_THRESHOLD_METERS;
           await savePboLocation(pbo.id, {
             lat: latitude,
             lng: longitude,
             locationAccuracy: accRounded,
+            ...(autoMeasured ? { locationStatus: 'measured' as const } : {}),
           });
           setInput(formatCoords(latitude, longitude));
           await onSaved();
@@ -169,8 +174,8 @@ export function PboLocationModal({
             setFeedback({
               type: 'success',
               text: tr(
-                `تم تسجيل موقع العلبة بنجاح${accRounded !== undefined ? ` (الدقة ±${Math.round(accRounded)} م)` : ''}.`,
-                `Position de la boîte enregistrée${accRounded !== undefined ? ` (précision ±${Math.round(accRounded)} m)` : ''}.`
+                `تم تسجيل موقع العلبة بنجاح${accRounded !== undefined ? ` (الدقة ±${Math.round(accRounded)} م)` : ''}${autoMeasured ? ' — مقاس' : ''}.`,
+                `Position de la boîte enregistrée${accRounded !== undefined ? ` (précision ±${Math.round(accRounded)} m)` : ''}${autoMeasured ? ' — Mesuré' : ''}.`
               ),
             });
           }
@@ -305,6 +310,7 @@ export function PboLocationModal({
   };
 
   const savedLowAccuracy = pbo && isAccuracyLow(pbo.locationAccuracy);
+  const statusDisplay = pbo ? getLocationStatusDisplay(pbo.locationStatus, lang) : null;
   const geoHref =
     pboHasLocation && savedLat !== null && savedLng !== null
       ? buildGeoUri(savedLat, savedLng, `PBO ${pboLabel}${area?.code ? ` - ${area.code}` : ''}`)
@@ -372,6 +378,14 @@ export function PboLocationModal({
                   {pboHasLocation ? tr('موقع مسجّل', 'Position enregistrée') : tr('غير مسجّل', 'Non enregistrée')}
                 </span>
               </div>
+              {pboHasLocation && statusDisplay && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-gray-400">{tr('نوع الموقع', 'Qualité')}</span>
+                  <span className={`px-2 py-0.5 rounded-md border text-[10.5px] font-bold ${statusDisplay.className}`}>
+                    {statusDisplay.label}
+                  </span>
+                </div>
+              )}
               {pboHasLocation && savedLat !== null && savedLng !== null && (
                 <>
                   <div className="flex items-center justify-between gap-2">

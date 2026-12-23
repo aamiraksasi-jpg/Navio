@@ -121,6 +121,8 @@ export type Area = {
   updatedAt: number;
 };
 
+export type PboLocationStatus = 'measured' | 'estimated' | 'estimated_low';
+
 export type Pbo = {
   id: string;
   areaId: string;
@@ -137,6 +139,10 @@ export type Pbo = {
   locationAccuracy?: number;
   locationUpdatedAt?: number;
   locationNote?: string;
+  locationStatus?: PboLocationStatus;
+  plan_site?: string;
+  plan_x_pt?: number;
+  plan_y_pt?: number;
   createdAt: number;
   updatedAt: number;
 };
@@ -231,6 +237,8 @@ export type ScanSheet = {
 };
 
 export type MergeRuleKind = 'area' | 'pbo';
+export type MergeRuleMode = 'auto' | 'suggest';
+export type MergeRuleDecision = 'merge' | 'rename' | 'new_box' | 'ignore';
 
 export type MergeRule = {
   id: string;
@@ -243,10 +251,16 @@ export type MergeRule = {
   oldCapacity?: number;
   targetId: string;
   targetName: string;
+  mode?: MergeRuleMode;
+  decision?: MergeRuleDecision;
   createdAt: number;
 };
 
-export type IgnoredSuggestionKind = 'similar_areas' | 'duplicate_pbo_same_area';
+export type IgnoredSuggestionKind =
+  | 'similar_areas'
+  | 'duplicate_pbo_same_area'
+  | 'similar_pbo_pair'
+  | 'proximity_pbo';
 
 export type IgnoredSuggestion = {
   key: string;

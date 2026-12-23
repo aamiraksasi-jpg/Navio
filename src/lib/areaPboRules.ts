@@ -119,11 +119,17 @@ export function saveMergeRules(rules: MergeRule[]): MergeRule[] {
 
 export function sanitizeIgnoredSuggestions(raw: unknown): IgnoredSuggestion[] {
   if (!Array.isArray(raw)) return [];
+  const validKinds = new Set([
+    'similar_areas',
+    'duplicate_pbo_same_area',
+    'similar_pbo_pair',
+    'proximity_pbo',
+  ]);
   return raw.filter(
     (item): item is IgnoredSuggestion =>
       Boolean(item) &&
       typeof item === 'object' &&
-      (item.kind === 'similar_areas' || item.kind === 'duplicate_pbo_same_area') &&
+      validKinds.has(item.kind) &&
       typeof item.key === 'string' &&
       Array.isArray(item.itemIds) &&
       item.itemIds.length >= 2 &&
@@ -170,7 +176,7 @@ export function buildDuplicatePboSuggestionKey(areaId: string, pboIds: string[])
 export function isSuggestionIgnored(
   candidate: {
     key: string;
-    kind: 'similar_areas' | 'duplicate_pbo_same_area';
+    kind: IgnoredSuggestion['kind'];
     itemIds: string[];
     itemKeys?: string[];
     areaId?: string;
@@ -211,7 +217,8 @@ export function resolveAreaThroughRules(
 
   const areaById = new Map(areas.map((a) => [a.id, a]));
   const areaByNorm = new Map(areas.map((a) => [normalizeAreaKey(a.code), a]));
-  const areaRules = rules.filter((r) => r.kind === 'area');
+  // Naming/decision rules with mode === 'suggest' must NEVER be applied silently.
+  const areaRules = rules.filter((r) => r.kind === 'area' && r.mode !== 'suggest');
 
   const direct = areaByNorm.get(startKey);
   // Check merge rules first (even if direct area somehow doesn't exist)
@@ -262,7 +269,8 @@ export function resolvePboThroughRules(
   if (!startKey) return {};
 
   const pboById = new Map(pbos.map((p) => [p.id, p]));
-  const pboRules = rules.filter((r) => r.kind === 'pbo');
+  // Naming/decision rules with mode === 'suggest' must NEVER be applied silently.
+  const pboRules = rules.filter((r) => r.kind === 'pbo' && r.mode !== 'suggest');
 
   const areaIdSet = new Set(areaCandidates.map((c) => c.areaId).filter(Boolean) as string[]);
   const areaKeySet = new Set(

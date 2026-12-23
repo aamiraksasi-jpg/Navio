@@ -18,6 +18,9 @@ import {
   AlertTriangle,
   EyeOff,
   Map as MapIcon,
+  Upload,
+  Undo2,
+  History,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -51,6 +54,24 @@ import {
 import { PageHeader } from '../components/PageHeader';
 import { FaultDetailView, LineHistoryView, type LineTarget } from '../components/RecordDetailSheets';
 import { EmptyState, FaultStatusBadge, LoadingState } from '../components/StatusBadge';
+import { PboImportModal } from '../components/PboImportModal';
+import { ImportHistoryScreen } from '../components/ImportHistoryScreen';
+import {
+  SuggestionBulbButton,
+  SuggestionsPanelModal,
+} from '../components/SuggestionBulbModal';
+import {
+  deleteSuggestRuleOnly,
+  findSuggestionsForCandidate,
+} from '../lib/pboSuggestions';
+import {
+  loadImportHistory,
+  loadLastImportUndo,
+  PBO_IMPORT_HISTORY_EVENT,
+  PBO_IMPORT_UNDO_EVENT,
+  undoLastPboImport,
+  type PboImportUndoSnapshot,
+} from '../lib/pboImport';
 import type { FaultsFilter } from './FaultsPage';
 
 interface LinkedLineItem {
@@ -96,9 +117,27 @@ function AreaFormPage({
   onSaved: () => void;
 }) {
   const { t, tr } = useLanguage();
+  const { areas, pbos, mergeRules, ignoredSuggestions, refresh } = useData();
   const [code, setCode] = useState(initial?.code ?? '');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [bulbOpen, setBulbOpen] = useState(false);
+
+  const areaSuggestions = useMemo(() => {
+    if (!code.trim()) return [];
+    return findSuggestionsForCandidate(
+      {
+        id: initial?.id ?? 'new-area-form',
+        areaCode: code,
+        areaId: initial?.id,
+        pboNumber: '',
+      },
+      areas,
+      pbos,
+      mergeRules,
+      ignoredSuggestions
+    );
+  }, [code, initial?.id, areas, pbos, mergeRules, ignoredSuggestions]);
 
   const submit = async () => {
     if (!code.trim()) {
@@ -133,7 +172,14 @@ function AreaFormPage({
       }
     >
       <div>
-        <label className="label">{tr('اختصار الحي *', 'Code zone *')}</label>
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <label className="label !mb-0">{tr('اختصار الحي *', 'Code zone *')}</label>
+          <SuggestionBulbButton
+            count={areaSuggestions.length}
+            size="xs"
+            onClick={() => setBulbOpen(true)}
+          />
+        </div>
         <input
           className="input rtl:text-right ltr:text-left"
           dir="ltr"
@@ -153,6 +199,28 @@ function AreaFormPage({
           )}
         </p>
       </div>
+      <SuggestionsPanelModal
+        open={bulbOpen}
+        title={tr('اقتراحات تشابه اسم الحي', 'Suggestions de zone')}
+        suggestions={areaSuggestions}
+        onClose={() => setBulbOpen(false)}
+        onApplyMerge={(_, payload) => {
+          setCode(payload.areaCode);
+          setBulbOpen(false);
+          if (payload.rememberRule) void refresh();
+        }}
+        onApplyEdit={(_, payload) => {
+          setCode(payload.areaCode);
+          setBulbOpen(false);
+          if (payload.rememberRule) void refresh();
+        }}
+        onApplyNewBox={(_, rememberRule) => {
+          setBulbOpen(false);
+          if (rememberRule) void refresh();
+        }}
+        onManualEdit={() => setBulbOpen(false)}
+        onIgnored={() => void refresh()}
+      />
     </FormShell>
   );
 }
@@ -172,10 +240,30 @@ function PboFormPage({
   onSaved: () => void;
 }) {
   const { t, tr } = useLanguage();
+  const { areas, pbos, mergeRules, ignoredSuggestions, refresh } = useData();
   const [number, setNumber] = useState(initial?.number ?? '');
   const [capacity, setCapacity] = useState<number>(initial?.capacity ?? 8);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [bulbOpen, setBulbOpen] = useState(false);
+
+  const pboSuggestions = useMemo(() => {
+    if (!number.trim() && !areaCode.trim()) return [];
+    return findSuggestionsForCandidate(
+      {
+        id: initial?.id ?? 'new-pbo-form',
+        areaCode,
+        areaId,
+        pboNumber: number,
+        capacity,
+        existingPboId: initial?.id,
+      },
+      areas,
+      pbos,
+      mergeRules,
+      ignoredSuggestions
+    );
+  }, [initial?.id, areaCode, areaId, number, capacity, areas, pbos, mergeRules, ignoredSuggestions]);
 
   const submit = async () => {
     if (!number.trim()) {
@@ -210,11 +298,25 @@ function PboFormPage({
       }
     >
       <div>
-        <label className="label">{t.common.area}</label>
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <label className="label !mb-0">{t.common.area}</label>
+          <SuggestionBulbButton
+            count={pboSuggestions.length}
+            size="xs"
+            onClick={() => setBulbOpen(true)}
+          />
+        </div>
         <input className="input bg-navy-900/50" value={areaCode} disabled />
       </div>
       <div>
-        <label className="label">{tr('رقم PBO *', 'N° PBO *')}</label>
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <label className="label !mb-0">{tr('رقم PBO *', 'N° PBO *')}</label>
+          <SuggestionBulbButton
+            count={pboSuggestions.length}
+            size="xs"
+            onClick={() => setBulbOpen(true)}
+          />
+        </div>
         <input
           className="input"
           inputMode="numeric"
@@ -246,6 +348,30 @@ function PboFormPage({
           ))}
         </div>
       </div>
+      <SuggestionsPanelModal
+        open={bulbOpen}
+        title={tr('اقتراحات تشابه PBO', 'Suggestions PBO')}
+        suggestions={pboSuggestions}
+        onClose={() => setBulbOpen(false)}
+        onApplyMerge={(_, payload) => {
+          setNumber(payload.pboNumber);
+          setCapacity(payload.capacity);
+          setBulbOpen(false);
+          if (payload.rememberRule) void refresh();
+        }}
+        onApplyEdit={(_, payload) => {
+          setNumber(payload.pboNumber);
+          if (payload.capacity) setCapacity(payload.capacity);
+          setBulbOpen(false);
+          if (payload.rememberRule) void refresh();
+        }}
+        onApplyNewBox={(_, rememberRule) => {
+          setBulbOpen(false);
+          if (rememberRule) void refresh();
+        }}
+        onManualEdit={() => setBulbOpen(false)}
+        onIgnored={() => void refresh()}
+      />
     </FormShell>
   );
 }
@@ -1109,7 +1235,26 @@ export function AreasPage({
   const [ignoredScreenOpen, setIgnoredScreenOpen] = useState(false);
   const [mergeBusy, setMergeBusy] = useState(false);
   const [rulesScreenOpen, setRulesScreenOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyCount, setHistoryCount] = useState<number>(() => loadImportHistory().length);
+  const [undoSnap, setUndoSnap] = useState<PboImportUndoSnapshot | null>(() => loadLastImportUndo());
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    const sync = () => {
+      setUndoSnap(loadLastImportUndo());
+      setHistoryCount(loadImportHistory().length);
+    };
+    window.addEventListener(PBO_IMPORT_UNDO_EVENT, sync);
+    window.addEventListener(PBO_IMPORT_HISTORY_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(PBO_IMPORT_UNDO_EVENT, sync);
+      window.removeEventListener(PBO_IMPORT_HISTORY_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
 
   useEffect(() => {
     setSelectedLine(null);
@@ -1300,6 +1445,16 @@ export function AreasPage({
   const handleDeleteRule = async (ruleId: string) => {
     setStatusBanner(null);
     try {
+      const targetRule = mergeRules.find((r) => r.id === ruleId);
+      if (targetRule?.mode === 'suggest') {
+        deleteSuggestRuleOnly(ruleId);
+        await refresh();
+        setStatusBanner({
+          type: 'success',
+          text: tr('تم حذف قاعدة التسمية.', 'Règle de nommage supprimée.'),
+        });
+        return;
+      }
       const res = await deleteMergeRuleAndRestore(ruleId);
       await refresh();
       if (res.restored) {
@@ -1342,6 +1497,7 @@ export function AreasPage({
         areas={areas}
         pbos={pbos}
         onDeleteRule={handleDeleteRule}
+        onRulesChanged={refresh}
         onClose={() => setRulesScreenOpen(false)}
       />
     );
@@ -1472,17 +1628,63 @@ export function AreasPage({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setIgnoredScreenOpen(true)}
-            className="text-[11px] font-bold text-gray-300 hover:text-cyan-300 inline-flex items-center gap-1.5 px-1"
-          >
-            <EyeOff size={13} className="text-rose-300" />
-            <span>
-              {tr('الاقتراحات المتجاهلة', 'Suggestions ignorées')}
-              {ignoredSuggestions.length > 0 ? ` (${ignoredSuggestions.length})` : ''}
-            </span>
-          </button>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setIgnoredScreenOpen(true)}
+              className="text-[11px] font-bold text-gray-300 hover:text-cyan-300 inline-flex items-center gap-1.5 px-1"
+            >
+              <EyeOff size={13} className="text-rose-300" />
+              <span>
+                {tr('الاقتراحات المتجاهلة', 'Suggestions ignorées')}
+                {ignoredSuggestions.length > 0 ? ` (${ignoredSuggestions.length})` : ''}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {undoSnap && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await undoLastPboImport();
+                    await refresh();
+                    if (res) {
+                      setStatusBanner({
+                        type: 'success',
+                        text: tr(
+                          `تم التراجع عن آخر استيراد (استعادة ${res.restoredPbos} صندوق، حذف ${res.removedPbos} جديد${res.removedAreas > 0 ? ` و${res.removedAreas} حي فارغ` : ''}).`,
+                          `Dernier import annulé (${res.restoredPbos} restaurés, ${res.removedPbos} supprimés).`
+                        ),
+                      });
+                    }
+                  }}
+                  className="text-[11px] font-bold px-2.5 py-1.5 rounded-xl border border-amber-400/40 bg-amber-500/10 text-amber-200 inline-flex items-center gap-1"
+                >
+                  <Undo2 size={13} />
+                  <span>{tr('تراجع عن آخر استيراد', 'Annuler import')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(true)}
+                className="text-[11px] font-bold px-2.5 py-1.5 rounded-xl border border-cyan-400/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/15 inline-flex items-center gap-1"
+              >
+                <History size={13} />
+                <span>
+                  {tr('سجل الاستيراد', 'Historique')}
+                  {historyCount > 0 ? ` (${historyCount})` : ''}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="text-[11px] font-bold px-2.5 py-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/15 inline-flex items-center gap-1"
+              >
+                <Upload size={13} />
+                <span>{tr('استيراد من ملف', 'Importer un fichier')}</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         {statusBanner && (
@@ -1972,6 +2174,35 @@ export function AreasPage({
         busy={mergeBusy}
         onConfirm={handleConfirmMerge}
         onClose={() => setMergeModal(null)}
+      />
+
+      <PboImportModal
+        open={importOpen}
+        areas={areas}
+        pbos={pbos}
+        onClose={() => setImportOpen(false)}
+        onImported={async (res) => {
+          await refresh();
+          setUndoSnap(loadLastImportUndo());
+          setStatusBanner({
+            type: 'success',
+            text: tr(
+              `تم الاستيراد: ${res.created} جديد، ${res.linked} رُبط بموقع، ${res.replaced} استُبدل${res.createdAreas > 0 ? ` (${res.createdAreas} حي جديد)` : ''}.`,
+              `Import réussi : ${res.created} nouveaux, ${res.linked} liés, ${res.replaced} remplacés.`
+            ),
+          });
+        }}
+        onUndone={async (msg) => {
+          await refresh();
+          setUndoSnap(loadLastImportUndo());
+          setStatusBanner({ type: 'success', text: msg });
+        }}
+      />
+
+      <ImportHistoryScreen
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        onDataChanged={refresh}
       />
     </>
   );

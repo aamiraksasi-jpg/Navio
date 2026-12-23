@@ -17,9 +17,15 @@ import {
   sanitizeDriveBackupSettings,
   type DriveBackupSettings,
 } from './googleDriveService';
-import { isValidLatLng, roundCoord, sanitizePboRecord } from './pboLocation';
+import { isValidLatLng, normalizeLocationStatus, roundCoord, sanitizePboRecord } from './pboLocation';
 import { loadMapNotes, sanitizeMapNotes, saveMapNotes, type MapNote } from './mapNotes';
-import type { Customer, Fault, Visit, Neighborhood, FaultType, FaultStatus, VisitStatus, Photo, Schema, Area, Pbo, ScanSheet, MergeRule, IgnoredSuggestion, EntitySource } from './types';
+import {
+  loadImportHistory,
+  sanitizeImportHistory,
+  saveImportHistory,
+  type PboImportBatch,
+} from './importHistoryStore';
+import type { Customer, Fault, Visit, Neighborhood, FaultType, FaultStatus, VisitStatus, Photo, Schema, Area, Pbo, PboLocationStatus, ScanSheet, MergeRule, IgnoredSuggestion, EntitySource } from './types';
 
 export function uid(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -55,6 +61,7 @@ export interface BackupData {
     mergeRules?: MergeRule[];
     ignoredSuggestions?: IgnoredSuggestion[];
     mapNotes?: MapNote[];
+    pboImportHistory?: PboImportBatch[];
     settings?: {
       lang?: AppLang;
       backupReminder?: BackupReminderState;
@@ -229,7 +236,16 @@ export const savePbo = async (
 export const deletePbo = (id: string) => remove('pbos', id);
 export const savePboLocation = async (
   id: string,
-  coords: { lat: number; lng: number; locationAccuracy?: number; locationNote?: string }
+  coords: {
+    lat: number;
+    lng: number;
+    locationAccuracy?: number;
+    locationNote?: string;
+    locationStatus?: PboLocationStatus;
+    plan_site?: string;
+    plan_x_pt?: number;
+    plan_y_pt?: number;
+  }
 ): Promise<Pbo> => {
   const prev = await getPbo(id);
   if (!prev) throw new Error('pbo-not-found');
@@ -258,6 +274,24 @@ export const savePboLocation = async (
     if (trimmed) record.locationNote = trimmed;
     else delete record.locationNote;
   }
+  if (coords.locationStatus !== undefined) {
+    const normalized = normalizeLocationStatus(coords.locationStatus);
+    if (normalized) record.locationStatus = normalized;
+    else delete record.locationStatus;
+  }
+  if (coords.plan_site !== undefined) {
+    const trimmedSite = coords.plan_site.trim();
+    if (trimmedSite) record.plan_site = trimmedSite;
+    else delete record.plan_site;
+  }
+  if (coords.plan_x_pt !== undefined) {
+    if (Number.isFinite(coords.plan_x_pt)) record.plan_x_pt = coords.plan_x_pt;
+    else delete record.plan_x_pt;
+  }
+  if (coords.plan_y_pt !== undefined) {
+    if (Number.isFinite(coords.plan_y_pt)) record.plan_y_pt = coords.plan_y_pt;
+    else delete record.plan_y_pt;
+  }
   await put('pbos', record);
   return record;
 };
@@ -270,9 +304,114 @@ export const clearPboLocation = async (id: string): Promise<Pbo> => {
   delete record.locationAccuracy;
   delete record.locationUpdatedAt;
   delete record.locationNote;
+  delete record.locationStatus;
   await put('pbos', record);
   return record;
 };
+
+/**
+ * Unconditional PBO update used inside Import History editing.
+ * Allows editing area, number, location, ports, note, and status with no workflow locks.
+ */
+export const updatePboUnconditional = async (
+  id: string,
+  patch: {
+    areaId?: string;
+    number?: string;
+    capacity?: number;
+    lat?: number | null;
+    lng?: number | null;
+    locationAccuracy?: number | null;
+    locationNote?: string | null;
+    locationStatus?: PboLocationStatus | null;
+  }
+): Promise<Pbo> => {
+  const prev = await getPbo(id);
+  if (!prev) throw new Error('pbo-not-found');
+  const now = Date.now();
+  const next: Pbo = {
+    ...prev,
+    ...(patch.areaId ? { areaId: patch.areaId } : {}),
+    ...(patch.number !== undefined && patch.number.trim() ? { number: patch.number.trim() } : {}),
+    ...(patch.capacity === 8 || patch.capacity === 16 ? { capacity: patch.capacity } : {}),
+    updatedAt: now,
+  };
+
+  if (patch.lat === null || patch.lng === null) {
+    delete next.lat;
+    delete next.lng;
+    delete next.locationAccuracy;
+    delete next.locationUpdatedAt;
+  } else if (patch.lat !== undefined && patch.lng !== undefined) {
+    if (!isValidLatLng(patch.lat, patch.lng)) throw new Error('invalid-coords');
+    next.lat = roundCoord(patch.lat);
+    next.lng = roundCoord(patch.lng);
+    next.locationUpdatedAt = now;
+  }
+
+  if (patch.locationAccuracy === null) {
+    delete next.locationAccuracy;
+  } else if (
+    typeof patch.locationAccuracy === 'number' &&
+    Number.isFinite(patch.locationAccuracy) &&
+    patch.locationAccuracy >= 0
+  ) {
+    next.locationAccuracy = Math.round(patch.locationAccuracy * 10) / 10;
+  }
+
+  if (patch.locationNote === null) {
+    delete next.locationNote;
+  } else if (patch.locationNote !== undefined) {
+    const trimmed = patch.locationNote.trim();
+    if (trimmed) next.locationNote = trimmed;
+    else delete next.locationNote;
+  }
+
+  if (patch.locationStatus === null) {
+    delete next.locationStatus;
+  } else if (patch.locationStatus !== undefined) {
+    const normalized = normalizeLocationStatus(patch.locationStatus);
+    if (normalized) next.locationStatus = normalized;
+    else delete next.locationStatus;
+  }
+
+  await put('pbos', next);
+  return next;
+};
+
+export const bulkUpdatePbosUnconditional = async (
+  ids: string[],
+  patch: {
+    areaId?: string;
+    locationStatus?: PboLocationStatus | null;
+  }
+): Promise<Pbo[]> => {
+  const uniqueIds = [...new Set(ids)];
+  const now = Date.now();
+  const updated: Pbo[] = [];
+  for (const id of uniqueIds) {
+    const prev = await getPbo(id);
+    if (!prev) continue;
+    const next: Pbo = {
+      ...prev,
+      ...(patch.areaId ? { areaId: patch.areaId } : {}),
+      updatedAt: now,
+    };
+    if (patch.locationStatus === null) {
+      delete next.locationStatus;
+    } else if (patch.locationStatus !== undefined) {
+      const normalized = normalizeLocationStatus(patch.locationStatus);
+      if (normalized) next.locationStatus = normalized;
+      else delete next.locationStatus;
+    }
+    updated.push(next);
+  }
+  if (updated.length > 0) {
+    await bulkPut('pbos', updated);
+  }
+  return updated;
+};
+
 export const listPbosByArea = async (areaId: string) =>
   (await listPbos()).filter((p) => p.areaId === areaId).sort((a, b) => a.number.localeCompare(b.number, 'en', { numeric: true }));
 
@@ -582,6 +721,7 @@ export async function exportBackup(): Promise<Blob> {
   const mergeRules = loadMergeRules();
   const ignoredSuggestions = loadIgnoredSuggestions();
   const mapNotes = loadMapNotes();
+  const pboImportHistory = loadImportHistory();
   let lang: AppLang | undefined;
   try {
     const rawLang = typeof window !== 'undefined' ? window.localStorage.getItem(LANGUAGE_STORAGE_KEY) : null;
@@ -612,6 +752,7 @@ export async function exportBackup(): Promise<Blob> {
       mergeRules,
       ignoredSuggestions,
       mapNotes,
+      pboImportHistory,
       settings,
     },
   };
@@ -723,6 +864,10 @@ export async function restoreBackup(file: File): Promise<void> {
 
   if (parsed.data.mapNotes !== undefined && parsed.data.mapNotes !== null) {
     saveMapNotes(sanitizeMapNotes(parsed.data.mapNotes));
+  }
+
+  if (parsed.data.pboImportHistory !== undefined && parsed.data.pboImportHistory !== null) {
+    saveImportHistory(sanitizeImportHistory(parsed.data.pboImportHistory));
   }
 
   if (parsed.data.settings && typeof parsed.data.settings === 'object') {

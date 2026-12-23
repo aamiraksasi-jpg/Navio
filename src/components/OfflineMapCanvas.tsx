@@ -23,6 +23,53 @@ export interface UserGpsPosition {
   accuracy?: number;
 }
 
+export const MEASURED_PBO_BORDER_COLOR = '#39FF14';
+export const PBO_FULL_LABEL_ZOOM = 15.8;
+export const PBO_SHOW_ALL_OVERLAPS_ZOOM = 18.0;
+
+export const AREA_COLOR_PALETTE = [
+  '#38bdf8', // sky
+  '#f59e0b', // amber
+  '#a78bfa', // violet
+  '#fb7185', // rose
+  '#2dd4bf', // teal
+  '#f97316', // orange
+  '#60a5fa', // blue
+  '#e879f9', // fuchsia
+  '#facc15', // yellow
+  '#818cf8', // indigo
+  '#94a3b8', // slate
+  '#f43f5e', // crimson
+] as const;
+
+export function buildAreaColorMap(areas: Area[]): Map<string, string> {
+  const sorted = [...areas].sort(
+    (a, b) => a.code.localeCompare(b.code, 'en') || a.id.localeCompare(b.id, 'en')
+  );
+  const map = new Map<string, string>();
+  sorted.forEach((area, idx) => {
+    map.set(area.id, AREA_COLOR_PALETTE[idx % AREA_COLOR_PALETTE.length]);
+  });
+  return map;
+}
+
+export function formatPboMapLabel(
+  areaCode: string | undefined,
+  pboNumber: string | undefined,
+  zoom: number,
+  maxAreaLen = 10
+): string {
+  const num = (pboNumber || '?').trim();
+  if (zoom < PBO_FULL_LABEL_ZOOM) return num;
+  const cleanArea = (areaCode || '').trim().replace(/\s+/g, ' ');
+  if (!cleanArea) return num;
+  const shortArea =
+    cleanArea.length > maxAreaLen
+      ? `${cleanArea.slice(0, Math.max(2, maxAreaLen - 2)).trimEnd()}..`
+      : cleanArea;
+  return `${shortArea} ${num}`;
+}
+
 interface OfflineMapCanvasProps {
   features: MapFeature[];
   pbos: Pbo[];
@@ -40,7 +87,10 @@ interface OfflineMapCanvasProps {
   onSelectPbo: (pbo: Pbo) => void;
   onSelectNote: (note: MapNote) => void;
   onLongPress: (lat: number, lng: number) => void;
-  onEmptyTap?: () => void;
+  onEmptyTap?: (lat: number, lng: number) => void;
+  areaColorMap?: Map<string, string>;
+  openFaultCountByPboId?: Map<string, number>;
+  highlightedPlace?: { lat: number; lng: number; label: string } | null;
 }
 
 const MIN_ZOOM = 11.5;
@@ -148,6 +198,9 @@ export function OfflineMapCanvas({
   onSelectNote,
   onLongPress,
   onEmptyTap,
+  areaColorMap,
+  openFaultCountByPboId,
+  highlightedPlace,
 }: OfflineMapCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -173,6 +226,9 @@ export function OfflineMapCanvas({
     onSelectNote,
     onLongPress,
     onEmptyTap,
+    areaColorMap,
+    openFaultCountByPboId,
+    highlightedPlace,
   });
   propsRef.current = {
     features,
@@ -192,6 +248,9 @@ export function OfflineMapCanvas({
     onSelectNote,
     onLongPress,
     onEmptyTap,
+    areaColorMap,
+    openFaultCountByPboId,
+    highlightedPlace,
   };
 
   const screenToLatLng = useCallback((sx: number, sy: number, vp: MapViewportState) => {
@@ -228,6 +287,7 @@ export function OfflineMapCanvas({
     const {
       features: feats,
       pbos: pboList,
+      areas: areaList,
       notes: noteList,
       layers: vis,
       viewport: vp,
@@ -236,6 +296,9 @@ export function OfflineMapCanvas({
       selectedNoteId: selNoteId,
       draggingPboId: dragId,
       dragPreviewCoords: dragCoords,
+      areaColorMap: propAreaColors,
+      openFaultCountByPboId: propOpenFaults,
+      highlightedPlace: hlPlace,
     } = propsRef.current;
 
     const zoom = vp.zoom;
@@ -620,10 +683,85 @@ export function OfflineMapCanvas({
       hitBoxes.push({ x: nx, y: ny, r: 16, type: 'note', id: note.id });
     }
 
-    // 9. PBO boxes (high-contrast dark pill with neon green #39FF14 accent & PBO number)
+    // 8b. Highlighted offline map place from search
+    if (hlPlace) {
+      const hx = toX(hlPlace.lng);
+      const hy = toY(hlPlace.lat);
+      if (hx >= -60 && hx <= w + 60 && hy >= -60 && hy <= h + 60) {
+        ctx.fillStyle = 'rgba(6, 182, 212, 0.22)';
+        ctx.beginPath();
+        ctx.arc(hx, hy, 20, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#06b6d4';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        if (hlPlace.label) {
+          const text = hlPlace.label.length > 26 ? `${hlPlace.label.slice(0, 25)}…` : hlPlace.label;
+          ctx.font = '800 11px system-ui, -apple-system, sans-serif';
+          const tw = Math.min(200, ctx.measureText(text).width + 14);
+          const th = 22;
+          const rx = hx - tw / 2;
+          const ry = hy - th - 14;
+          ctx.fillStyle = '#0f172a';
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 1.6;
+          const pr = 7;
+          ctx.beginPath();
+          ctx.moveTo(rx + pr, ry);
+          ctx.lineTo(rx + tw - pr, ry);
+          ctx.quadraticCurveTo(rx + tw, ry, rx + tw, ry + pr);
+          ctx.lineTo(rx + tw, ry + th - pr);
+          ctx.quadraticCurveTo(rx + tw, ry + th, rx + tw - pr, ry + th);
+          ctx.lineTo(rx + pr, ry + th);
+          ctx.quadraticCurveTo(rx, ry + th, rx, ry + th - pr);
+          ctx.lineTo(rx, ry + pr);
+          ctx.quadraticCurveTo(rx, ry, rx + pr, ry);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#e0f2fe';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(text, hx, ry + th / 2 + 0.5, 190);
+        }
+      }
+    }
+
+    // 9. PBO boxes: zoom-aware compact labels, fixed area border colors (#39FF14 for measured),
+    // priority-ordered overlap suppression (open fault > selected > measured > others) until zoom >= 18.0
+    const areaById = new Map(areaList.map((a) => [a.id, a]));
+    const colorMap = propAreaColors ?? buildAreaColorMap(areaList);
+    const maxPillWidth = 136;
+    const hideOverlaps = zoom < PBO_SHOW_ALL_OVERLAPS_ZOOM;
+
     ctx.font = '800 10.5px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+
+    interface PboDrawCandidate {
+      pbo: Pbo;
+      px: number;
+      py: number;
+      text: string;
+      tw: number;
+      th: number;
+      rx: number;
+      ry: number;
+      rect: LabelRect;
+      borderColor: string;
+      isMeasured: boolean;
+      isSelected: boolean;
+      openFaults: number;
+      priority: number;
+    }
+
+    const candidates: PboDrawCandidate[] = [];
     for (const pbo of pboList) {
       if (!hasPboLocation(pbo)) continue;
       const isDragging = pbo.id === dragId && dragCoords;
@@ -631,17 +769,105 @@ export function OfflineMapCanvas({
       const lng = isDragging ? dragCoords.lng : (pbo.lng as number);
       const px = toX(lng);
       const py = toY(lat);
-      if (px < -45 || px > w + 45 || py < -45 || py > h + 45) continue;
+      if (px < -80 || px > w + 80 || py < -60 || py > h + 60) continue;
 
+      const areaCode = areaById.get(pbo.areaId)?.code;
       const isSelected = pbo.id === selPboId || isDragging;
-      const text = pbo.number || '?';
-      const tw = Math.max(22, ctx.measureText(text).width + 12);
+      const openFaults = propOpenFaults?.get(pbo.id) ?? 0;
+      const isMeasured = pbo.locationStatus === 'measured';
+      const borderColor = isMeasured
+        ? MEASURED_PBO_BORDER_COLOR
+        : colorMap.get(pbo.areaId) ?? '#38bdf8';
+
+      // Enforce reasonable label width by truncating long area names with ".."
+      let text = formatPboMapLabel(areaCode, pbo.number, zoom, 10);
+      if (zoom >= PBO_FULL_LABEL_ZOOM && areaCode) {
+        let len = 10;
+        while (ctx.measureText(text).width + 12 > maxPillWidth && len > 4) {
+          len -= 1;
+          text = formatPboMapLabel(areaCode, pbo.number, zoom, len);
+        }
+      }
+
+      const tw = Math.min(maxPillWidth, Math.max(22, ctx.measureText(text).width + 12));
       const th = isSelected ? 22 : 19;
       const rx = px - tw / 2;
       const ry = py - th - 5;
+      const priority =
+        openFaults > 0
+          ? 100 + Math.min(20, openFaults)
+          : isSelected
+            ? 80
+            : isMeasured
+              ? 20
+              : 10;
+
+      candidates.push({
+        pbo,
+        px,
+        py,
+        text,
+        tw,
+        th,
+        rx,
+        ry,
+        rect: { x1: rx - 2, y1: ry - 2, x2: rx + tw + 2, y2: py + 1 },
+        borderColor,
+        isMeasured,
+        isSelected,
+        openFaults,
+        priority,
+      });
+    }
+
+    // Sort highest priority first for collision checks, then draw lowest-to-highest so priority pills sit on top.
+    candidates.sort((a, b) => b.priority - a.priority);
+    const placedPboRects: LabelRect[] = [];
+    const toDraw: PboDrawCandidate[] = [];
+    for (const c of candidates) {
+      if (hideOverlaps) {
+        let overlaps = false;
+        for (const pr of placedPboRects) {
+          if (rectsOverlap(c.rect, pr)) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (overlaps) continue;
+      }
+      placedPboRects.push(c.rect);
+      toDraw.push(c);
+    }
+
+    toDraw.reverse();
+    for (const c of toDraw) {
+      const { px, py, text, tw, th, rx, ry, borderColor, isMeasured, isSelected, openFaults, pbo } = c;
+
+      // Subtle outer halo when selected so selection stands out without altering measured/area color meaning
+      const rad = 7;
+      const tracePill = () => {
+        ctx.beginPath();
+        ctx.moveTo(rx + rad, ry);
+        ctx.lineTo(rx + tw - rad, ry);
+        ctx.quadraticCurveTo(rx + tw, ry, rx + tw, ry + rad);
+        ctx.lineTo(rx + tw, ry + th - rad);
+        ctx.quadraticCurveTo(rx + tw, ry + th, rx + tw - rad, ry + th);
+        ctx.lineTo(rx + rad, ry + th);
+        ctx.quadraticCurveTo(rx, ry + th, rx, ry + th - rad);
+        ctx.lineTo(rx, ry + rad);
+        ctx.quadraticCurveTo(rx, ry, rx + rad, ry);
+        ctx.closePath();
+      };
+
+      if (isSelected) {
+        tracePill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+        ctx.lineWidth = 4.5;
+        ctx.stroke();
+      }
 
       // Pointer stem
-      ctx.fillStyle = isSelected ? '#39FF14' : '#0f172a';
+      ctx.fillStyle = borderColor;
       ctx.beginPath();
       ctx.moveTo(px - 4.5, py - 6);
       ctx.lineTo(px + 4.5, py - 6);
@@ -650,27 +876,26 @@ export function OfflineMapCanvas({
       ctx.fill();
 
       // Pill body
-      const rad = 7;
-      ctx.beginPath();
-      ctx.moveTo(rx + rad, ry);
-      ctx.lineTo(rx + tw - rad, ry);
-      ctx.quadraticCurveTo(rx + tw, ry, rx + tw, ry + rad);
-      ctx.lineTo(rx + tw, ry + th - rad);
-      ctx.quadraticCurveTo(rx + tw, ry + th, rx + tw - rad, ry + th);
-      ctx.lineTo(rx + rad, ry + th);
-      ctx.quadraticCurveTo(rx, ry + th, rx, ry + th - rad);
-      ctx.lineTo(rx, ry + rad);
-      ctx.quadraticCurveTo(rx, ry, rx + rad, ry);
-      ctx.closePath();
-
+      tracePill();
       ctx.fillStyle = '#0f172a';
       ctx.fill();
-      ctx.strokeStyle = isSelected ? '#39FF14' : '#22c55e';
-      ctx.lineWidth = isSelected ? 2.4 : 1.5;
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = isSelected ? 2.4 : 1.8;
       ctx.stroke();
 
-      ctx.fillStyle = '#39FF14';
-      ctx.fillText(text, px, ry + th / 2 + 0.5);
+      ctx.fillStyle = isMeasured ? MEASURED_PBO_BORDER_COLOR : '#f8fafc';
+      ctx.fillText(text, px, ry + th / 2 + 0.5, maxPillWidth - 8);
+
+      // Tiny open-fault dot indicator
+      if (openFaults > 0) {
+        ctx.fillStyle = '#ef4444';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(rx + tw - 2, ry + 2, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
 
       hitBoxes.push({ x: px, y: py - th / 2 - 2, r: Math.max(18, tw / 2 + 4), type: 'pbo', id: pbo.id });
     }
@@ -710,6 +935,7 @@ export function OfflineMapCanvas({
   }, [
     features,
     pbos,
+    areas,
     notes,
     layers,
     viewport,
@@ -718,6 +944,9 @@ export function OfflineMapCanvas({
     selectedNoteId,
     draggingPboId,
     dragPreviewCoords,
+    areaColorMap,
+    openFaultCountByPboId,
+    highlightedPlace,
     scheduleDraw,
   ]);
 
@@ -893,7 +1122,8 @@ export function OfflineMapCanvas({
           const n = propsRef.current.notes.find((item) => item.id === matched.id);
           if (n) propsRef.current.onSelectNote(n);
         } else {
-          propsRef.current.onEmptyTap?.();
+          const ll = screenToLatLng(x, y, propsRef.current.viewport);
+          propsRef.current.onEmptyTap?.(ll.lat, ll.lng);
         }
       }
       gestureRef.current = null;

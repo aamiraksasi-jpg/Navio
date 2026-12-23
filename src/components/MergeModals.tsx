@@ -27,7 +27,8 @@ import type {
   OrganizationWarnings,
   SimilarAreasWarning,
 } from '../lib/areaPboRules';
-import type { Area, IgnoredSuggestion, MergeRule, Pbo } from '../lib/types';
+import type { Area, IgnoredSuggestion, MergeRule, MergeRuleDecision, MergeRuleMode, Pbo } from '../lib/types';
+import { deleteSuggestRuleOnly, updateMergeRuleEntry } from '../lib/pboSuggestions';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FormShell } from './FormShell';
 
@@ -756,14 +757,22 @@ export function IgnoredSuggestionsScreen({
                     className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md border ${
                       item.kind === 'similar_areas'
                         ? 'bg-purple-500/15 border-purple-500/35 text-purple-200'
-                        : 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                        : item.kind === 'similar_pbo_pair'
+                          ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-200'
+                          : item.kind === 'proximity_pbo'
+                            ? 'bg-sky-500/15 border-sky-500/35 text-sky-200'
+                            : 'bg-amber-500/15 border-amber-500/35 text-amber-200'
                     }`}
                   >
                     {item.kind === 'similar_areas'
                       ? tr('أحياء متقاربة', 'Zones similaires')
-                      : tr('PBO مكرر', 'PBO en doublon')}
+                      : item.kind === 'similar_pbo_pair'
+                        ? tr('تشابه PBO', 'PBO similaire')
+                        : item.kind === 'proximity_pbo'
+                          ? tr('قرب < 15 م', 'Proximité < 15 m')
+                          : tr('PBO مكرر', 'PBO en doublon')}
                   </span>
-                  {item.areaCode && item.kind === 'duplicate_pbo_same_area' && (
+                  {item.areaCode && item.kind !== 'similar_areas' && (
                     <span dir="ltr" className="text-[10px] font-semibold text-cyan-300">
                       {item.areaCode}
                     </span>
@@ -799,17 +808,25 @@ export function MergeRulesScreen({
   areas,
   pbos,
   onDeleteRule,
+  onRulesChanged,
   onClose,
 }: {
   rules: MergeRule[];
   areas: Area[];
   pbos: Pbo[];
   onDeleteRule: (ruleId: string) => Promise<void>;
+  onRulesChanged?: () => Promise<void> | void;
   onClose: () => void;
 }) {
   const { lang, tr } = useLanguage();
-  const [filter, setFilter] = useState<'all' | 'area' | 'pbo'>('all');
+  const [filter, setFilter] = useState<'all' | 'area' | 'pbo' | 'suggest'>('all');
   const [pendingDelete, setPendingDelete] = useState<MergeRule | null>(null);
+  const [editingRule, setEditingRule] = useState<MergeRule | null>(null);
+  const [editOldName, setEditOldName] = useState('');
+  const [editTargetName, setEditTargetName] = useState('');
+  const [editAreaCode, setEditAreaCode] = useState('');
+  const [editMode, setEditMode] = useState<MergeRuleMode>('suggest');
+  const [editDecision, setEditDecision] = useState<MergeRuleDecision>('merge');
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const areaById = useMemo(() => new Map(areas.map((a) => [a.id, a])), [areas]);
@@ -818,15 +835,52 @@ export function MergeRulesScreen({
   const filteredRules = useMemo(() => {
     const sorted = [...rules].sort((a, b) => b.createdAt - a.createdAt);
     if (filter === 'all') return sorted;
+    if (filter === 'suggest') return sorted.filter((r) => r.mode === 'suggest');
     return sorted.filter((r) => r.kind === filter);
   }, [rules, filter]);
 
   const areaRulesCount = rules.filter((r) => r.kind === 'area').length;
   const pboRulesCount = rules.filter((r) => r.kind === 'pbo').length;
+  const suggestRulesCount = rules.filter((r) => r.mode === 'suggest').length;
+
+  const decisionLabel = (d?: MergeRuleDecision) => {
+    if (d === 'merge') return tr('دمج', 'Fusion');
+    if (d === 'rename') return tr('تعديل', 'Renommer');
+    if (d === 'new_box') return tr('صندوق جديد', 'Nouveau PBO');
+    if (d === 'ignore') return tr('تجاهل', 'Ignorer');
+    return null;
+  };
+
+  const openEditRule = (rule: MergeRule) => {
+    setEditingRule(rule);
+    setEditOldName(rule.oldName);
+    setEditTargetName(rule.targetName);
+    setEditAreaCode(rule.areaCode ?? '');
+    setEditMode(rule.mode === 'suggest' ? 'suggest' : 'auto');
+    setEditDecision(rule.decision ?? 'merge');
+  };
+
+  const handleSaveRuleEdit = async () => {
+    if (!editingRule || !editOldName.trim() || !editTargetName.trim()) return;
+    setBusyId(editingRule.id);
+    try {
+      updateMergeRuleEntry(editingRule.id, {
+        oldName: editOldName,
+        targetName: editTargetName,
+        mode: editMode,
+        decision: editDecision,
+        ...(editingRule.kind === 'pbo' ? { areaCode: editAreaCode } : {}),
+      });
+      await onRulesChanged?.();
+      setEditingRule(null);
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   return (
     <FormShell
-      title={tr('قواعد الدمج', 'Règles de fusion')}
+      title={tr('قواعد الدمج والتسمية', 'Règles de fusion et nommage')}
       onClose={onClose}
       actions={
         <button type="button" onClick={onClose} className="btn-ghost w-full">
@@ -836,15 +890,16 @@ export function MergeRulesScreen({
     >
       <p className="text-xs text-gray-400 leading-relaxed">
         {tr(
-          'تُطبّق هذه القواعد تلقائياً عند كل استيراد جديد. حذف أي قاعدة يفصل الاسم القديم ويعيد إليه علب PBO والسجلات الأصلية التي دُمجت منه.',
-          "Ces règles s'appliquent automatiquement aux nouveaux imports. Supprimer une règle restaure l'ancien nom et ses dossiers d'origine."
+          'قواعد التسمية تظهر كاقتراح جاهز فقط ولا تُطبّق بصمت. أما قواعد الدمج القديمة فيؤدي حذفها إلى فصل الاسم القديم وإعادة سجلاته.',
+          'Les règles de nommage sont proposées sans application automatique. Supprimer une ancienne règle de fusion restaure ses données.'
         )}
       </p>
 
-      <div className="grid grid-cols-3 gap-1.5">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
         {(
           [
             { key: 'all', label: tr(`الكل (${rules.length})`, `Tout (${rules.length})`) },
+            { key: 'suggest', label: tr(`قواعد التسمية (${suggestRulesCount})`, `Nommage (${suggestRulesCount})`) },
             { key: 'area', label: tr(`الأحياء (${areaRulesCount})`, `Zones (${areaRulesCount})`) },
             { key: 'pbo', label: tr(`PBO (${pboRulesCount})`, `PBO (${pboRulesCount})`) },
           ] as const
@@ -853,9 +908,11 @@ export function MergeRulesScreen({
             key={tab.key}
             type="button"
             onClick={() => setFilter(tab.key)}
-            className={`text-xs font-bold py-2 rounded-xl border transition-colors ${
+            className={`text-[11px] font-bold py-2 px-2 rounded-xl border transition-colors truncate ${
               filter === tab.key
-                ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
+                ? tab.key === 'suggest'
+                  ? 'bg-[#39FF14]/15 border-[#39FF14]/60 text-[#39FF14]'
+                  : 'bg-cyan-500/20 border-cyan-500/50 text-cyan-300'
                 : 'bg-navy-800/70 border-navy-600/60 text-gray-400'
             }`}
           >
@@ -868,26 +925,32 @@ export function MergeRulesScreen({
         <div className="card p-6 text-center space-y-2">
           <GitMerge size={26} className="text-gray-600 mx-auto" />
           <p className="text-sm font-bold text-gray-300">
-            {tr('لا توجد قواعد دمج محفوظة', 'Aucune règle enregistrée')}
+            {tr('لا توجد قواعد محفوظة', 'Aucune règle enregistrée')}
           </p>
           <p className="text-xs text-gray-500">
             {tr(
-              'عند دمج حيين أو علبتي PBO يدوياً ستظهر القاعدة هنا.',
-              'Les fusions manuelles de zones ou PBO apparaîtront ici.'
+              'عند دمج حيين أو تذكّر قرار من شاشة الاقتراحات ستظهر القاعدة هنا.',
+              'Les fusions manuelles et décisions mémorisées apparaîtront ici.'
             )}
           </p>
         </div>
       ) : (
         <div className="space-y-2">
           {filteredRules.map((rule) => {
-            const liveTargetName =
-              rule.kind === 'area'
+            const isSuggest = rule.mode === 'suggest';
+            const liveTargetName = isSuggest
+              ? rule.targetName
+              : rule.kind === 'area'
                 ? areaById.get(rule.targetId)?.code ?? rule.targetName
                 : pboById.get(rule.targetId)?.number ?? rule.targetName;
             const areaLabel = rule.areaCode ?? (rule.areaId ? areaById.get(rule.areaId)?.code : undefined);
+            const decLabel = decisionLabel(rule.decision);
 
             return (
-              <div key={rule.id} className="card p-3.5 space-y-2">
+              <div
+                key={rule.id}
+                className={`card p-3.5 space-y-2 ${isSuggest ? 'border-[#39FF14]/30' : ''}`}
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 space-y-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -900,6 +963,22 @@ export function MergeRulesScreen({
                       >
                         {rule.kind === 'area' ? tr('حي', 'Zone') : 'PBO'}
                       </span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md border ${
+                          isSuggest
+                            ? 'bg-[#39FF14]/15 border-[#39FF14]/50 text-[#39FF14]'
+                            : 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                        }`}
+                      >
+                        {isSuggest
+                          ? tr('اقتراح جاهز فقط', 'Suggestion seule')
+                          : tr('تلقائي', 'Auto')}
+                      </span>
+                      {decLabel && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md border bg-navy-900 border-navy-600/70 text-gray-200">
+                          {decLabel}
+                        </span>
+                      )}
                       {areaLabel && rule.kind === 'pbo' && (
                         <span dir="ltr" className="text-[10px] font-semibold text-gray-400">
                           {areaLabel}
@@ -920,7 +999,18 @@ export function MergeRulesScreen({
                       </span>
                     </div>
                   </div>
+                </div>
 
+                <div className="flex items-center justify-end gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={busyId === rule.id}
+                    onClick={() => openEditRule(rule)}
+                    className="px-2.5 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/35 text-cyan-200 hover:bg-cyan-500/20 text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <Pencil size={12} />
+                    <span>{tr('تعديل', 'Modifier')}</span>
+                  </button>
                   <button
                     type="button"
                     disabled={busyId === rule.id}
@@ -932,7 +1022,9 @@ export function MergeRulesScreen({
                     ) : (
                       <Trash2 size={13} />
                     )}
-                    <span>{tr('حذف وتراجع', 'Supprimer')}</span>
+                    <span>
+                      {isSuggest ? tr('حذف', 'Supprimer') : tr('حذف وتراجع', 'Supprimer')}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -941,27 +1033,142 @@ export function MergeRulesScreen({
         </div>
       )}
 
+      {/* Inline Edit Rule Modal */}
+      {editingRule && (
+        <div
+          className="fixed inset-0 z-[110] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3"
+          onClick={() => setEditingRule(null)}
+        >
+          <div
+            className="w-full max-w-md bg-navy-850 border border-navy-600/80 rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-navy-600/60">
+              <h3 className="text-sm font-extrabold text-gray-100">
+                {tr('تعديل القاعدة', 'Modifier la règle')}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingRule(null)}
+                className="p-1 rounded-lg text-gray-400 hover:text-gray-100 hover:bg-navy-700"
+              >
+                <X size={17} />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div>
+                <label className="label">{tr('الاسم القديم / الوارد', 'Ancien nom')}</label>
+                <input
+                  dir="ltr"
+                  className="input text-left"
+                  value={editOldName}
+                  onChange={(e) => setEditOldName(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="label">{tr('الاسم المقترح / الهدف', 'Nom cible')}</label>
+                <input
+                  dir="ltr"
+                  className="input text-left"
+                  value={editTargetName}
+                  onChange={(e) => setEditTargetName(e.target.value)}
+                />
+              </div>
+              {editingRule.kind === 'pbo' && (
+                <div>
+                  <label className="label">{tr('الحي (اختياري)', 'Zone (optionnel)')}</label>
+                  <input
+                    dir="ltr"
+                    className="input text-left"
+                    value={editAreaCode}
+                    onChange={(e) => setEditAreaCode(e.target.value)}
+                  />
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="label">{tr('طريقة التطبيق', 'Mode')}</label>
+                  <select
+                    className="input"
+                    value={editMode}
+                    onChange={(e) => setEditMode(e.target.value as MergeRuleMode)}
+                  >
+                    <option value="suggest">{tr('اقتراح جاهز فقط', 'Suggestion seule')}</option>
+                    <option value="auto">{tr('تلقائي', 'Auto')}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="label">{tr('القرار', 'Décision')}</label>
+                  <select
+                    className="input"
+                    value={editDecision}
+                    onChange={(e) => setEditDecision(e.target.value as MergeRuleDecision)}
+                  >
+                    <option value="merge">{tr('دمج', 'Fusion')}</option>
+                    <option value="rename">{tr('تعديل', 'Renommer')}</option>
+                    <option value="new_box">{tr('صندوق جديد', 'Nouveau PBO')}</option>
+                    <option value="ignore">{tr('تجاهل', 'Ignorer')}</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 p-4 border-t border-navy-600/60 bg-navy-900/40">
+              <button
+                type="button"
+                disabled={busyId === editingRule.id || !editOldName.trim() || !editTargetName.trim()}
+                onClick={() => void handleSaveRuleEdit()}
+                className="btn-primary flex-1 disabled:opacity-45"
+              >
+                <Check size={15} />
+                <span>{tr('حفظ التعديل', 'Enregistrer')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingRule(null)}
+                className="btn-ghost"
+              >
+                {tr('إلغاء', 'Annuler')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ConfirmDialog
         open={Boolean(pendingDelete)}
-        title={tr('حذف قاعدة الدمج والتراجع', 'Supprimer la règle et annuler')}
+        title={
+          pendingDelete?.mode === 'suggest'
+            ? tr('حذف قاعدة التسمية', 'Supprimer la règle de nommage')
+            : tr('حذف قاعدة الدمج والتراجع', 'Supprimer la règle et annuler')
+        }
         message={
-          pendingDelete?.kind === 'area'
+          pendingDelete?.mode === 'suggest'
             ? tr(
-                `سيتم فصل الحي «${pendingDelete.oldName}» عن «${pendingDelete.targetName}» وإعادة علب PBO والسجلات الأصلية إليه.`,
-                `La zone « ${pendingDelete.oldName} » sera séparée de « ${pendingDelete.targetName} » avec restauration de ses PBO et dossiers d'origine.`
+                `سيتم حذف قاعدة التسمية «${pendingDelete.oldName} ← ${pendingDelete.targetName}» دون المساس بالصناديق الموجودة.`,
+                `La règle « ${pendingDelete.oldName} → ${pendingDelete.targetName} » sera supprimée sans modifier les PBO existants.`
               )
-            : tr(
-                `سيتم فصل PBO ${pendingDelete?.oldName} عن PBO ${pendingDelete?.targetName} وإعادة السجلات الأصلية إليه.`,
-                `Le PBO ${pendingDelete?.oldName} sera séparé de PBO ${pendingDelete?.targetName} avec restauration de ses dossiers d'origine.`
-              )
+            : pendingDelete?.kind === 'area'
+              ? tr(
+                  `سيتم فصل الحي «${pendingDelete.oldName}» عن «${pendingDelete.targetName}» وإعادة علب PBO والسجلات الأصلية إليه.`,
+                  `La zone « ${pendingDelete.oldName} » sera séparée de « ${pendingDelete.targetName} » avec restauration de ses PBO et dossiers d'origine.`
+                )
+              : tr(
+                  `سيتم فصل PBO ${pendingDelete?.oldName} عن PBO ${pendingDelete?.targetName} وإعادة السجلات الأصلية إليه.`,
+                  `Le PBO ${pendingDelete?.oldName} sera séparé de PBO ${pendingDelete?.targetName} avec restauration de ses dossiers d'origine.`
+                )
         }
         onConfirm={async () => {
           if (!pendingDelete) return;
-          const id = pendingDelete.id;
+          const target = pendingDelete;
           setPendingDelete(null);
-          setBusyId(id);
+          setBusyId(target.id);
           try {
-            await onDeleteRule(id);
+            if (target.mode === 'suggest') {
+              deleteSuggestRuleOnly(target.id);
+              await onRulesChanged?.();
+            } else {
+              await onDeleteRule(target.id);
+            }
           } finally {
             setBusyId(null);
           }

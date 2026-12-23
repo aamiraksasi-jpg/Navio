@@ -1,4 +1,4 @@
-import type { Pbo } from './types';
+import type { Pbo, PboLocationStatus } from './types';
 
 export interface ParsedCoordinates {
   lat: number;
@@ -10,6 +10,74 @@ export type ParseCoordinatesResult =
   | { ok: false; reason: 'empty' | 'short_link' | 'invalid' | 'out_of_range' };
 
 export const PBO_ACCURACY_WARNING_METERS = 30;
+export const PBO_GPS_MEASURED_THRESHOLD_METERS = 15;
+
+export const ALGERIA_BOUNDS = {
+  minLat: 18.9,
+  maxLat: 37.2,
+  minLng: -8.8,
+  maxLng: 12.1,
+} as const;
+
+export function isWithinAlgeriaBounds(lat: number, lng: number): boolean {
+  return (
+    isValidLatLng(lat, lng) &&
+    lat >= ALGERIA_BOUNDS.minLat &&
+    lat <= ALGERIA_BOUNDS.maxLat &&
+    lng >= ALGERIA_BOUNDS.minLng &&
+    lng <= ALGERIA_BOUNDS.maxLng
+  );
+}
+
+export function normalizeLocationStatus(raw: unknown): PboLocationStatus | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (v === 'measured' || v === 'مقاس' || v === 'mesure' || v === 'mesuré') return 'measured';
+  if (
+    v === 'estimated_low' ||
+    v === 'estimatedlow' ||
+    v === 'low' ||
+    v === 'ضعيف' ||
+    v === 'تقديري_ضعيف'
+  ) {
+    return 'estimated_low';
+  }
+  if (v === 'estimated' || v === 'تقديري' || v === 'estime' || v === 'estimé') return 'estimated';
+  return undefined;
+}
+
+export function isMeasuredStatus(status: PboLocationStatus | undefined): boolean {
+  return status === 'measured';
+}
+
+export function isEstimatedStatus(status: PboLocationStatus | undefined): boolean {
+  return status === 'estimated' || status === 'estimated_low';
+}
+
+export function getLocationStatusDisplay(
+  status: PboLocationStatus | undefined,
+  lang: 'ar' | 'fr' = 'ar'
+): { label: string; className: string } | null {
+  if (status === 'measured') {
+    return {
+      label: lang === 'fr' ? 'Mesuré' : 'مقاس',
+      className: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',
+    };
+  }
+  if (status === 'estimated') {
+    return {
+      label: lang === 'fr' ? 'Estimé ±6 m' : 'تقديري ±6 م',
+      className: 'bg-amber-500/15 border-amber-500/40 text-amber-300',
+    };
+  }
+  if (status === 'estimated_low') {
+    return {
+      label: lang === 'fr' ? 'Estimé faible, vérifier sur terrain' : 'تقديري ضعيف، تحقق ميدانياً',
+      className: 'bg-orange-500/15 border-orange-500/45 text-orange-300',
+    };
+  }
+  return null;
+}
 
 export function isValidLatLng(lat: unknown, lng: unknown): lat is number & number {
   return (
@@ -132,10 +200,22 @@ export function parseCoordinatesInput(raw: string): ParseCoordinatesResult {
 }
 
 /**
- * Normalizes optional location fields on a Pbo record (used during backup restore).
- * Drops malformed coordinates while leaving valid coordinates and legacy records intact.
+ * Normalizes optional location & plan fields on a Pbo record (used during backup restore).
+ * Drops malformed coordinates while leaving valid coordinates, optional plan metadata, and legacy records intact.
  */
 export function sanitizePboRecord(pbo: Pbo): Pbo {
+  const planSite =
+    typeof pbo.plan_site === 'string' && pbo.plan_site.trim() ? pbo.plan_site.trim() : undefined;
+  const planX =
+    typeof pbo.plan_x_pt === 'number' && Number.isFinite(pbo.plan_x_pt) ? pbo.plan_x_pt : undefined;
+  const planY =
+    typeof pbo.plan_y_pt === 'number' && Number.isFinite(pbo.plan_y_pt) ? pbo.plan_y_pt : undefined;
+  const planFields: Partial<Pbo> = {
+    ...(planSite !== undefined ? { plan_site: planSite } : {}),
+    ...(planX !== undefined ? { plan_x_pt: planX } : {}),
+    ...(planY !== undefined ? { plan_y_pt: planY } : {}),
+  };
+
   if (isValidLatLng(pbo.lat, pbo.lng)) {
     const accuracy =
       typeof pbo.locationAccuracy === 'number' &&
@@ -150,14 +230,25 @@ export function sanitizePboRecord(pbo: Pbo): Pbo {
         ? pbo.locationUpdatedAt
         : undefined;
     const note = typeof pbo.locationNote === 'string' && pbo.locationNote.trim() ? pbo.locationNote.trim() : undefined;
-    return {
+    const status = normalizeLocationStatus(pbo.locationStatus);
+    const clean: Pbo = {
       ...pbo,
       lat: roundCoord(pbo.lat),
       lng: roundCoord(pbo.lng),
-      ...(accuracy !== undefined ? { locationAccuracy: accuracy } : {}),
-      ...(updatedAt !== undefined ? { locationUpdatedAt: updatedAt } : {}),
-      ...(note !== undefined ? { locationNote: note } : {}),
+      ...planFields,
     };
+    if (accuracy !== undefined) clean.locationAccuracy = accuracy;
+    else delete clean.locationAccuracy;
+    if (updatedAt !== undefined) clean.locationUpdatedAt = updatedAt;
+    else delete clean.locationUpdatedAt;
+    if (note !== undefined) clean.locationNote = note;
+    else delete clean.locationNote;
+    if (status !== undefined) clean.locationStatus = status;
+    else delete clean.locationStatus;
+    if (planSite === undefined) delete clean.plan_site;
+    if (planX === undefined) delete clean.plan_x_pt;
+    if (planY === undefined) delete clean.plan_y_pt;
+    return clean;
   }
 
   if (
@@ -165,16 +256,24 @@ export function sanitizePboRecord(pbo: Pbo): Pbo {
     pbo.lng === undefined &&
     pbo.locationAccuracy === undefined &&
     pbo.locationUpdatedAt === undefined &&
-    pbo.locationNote === undefined
+    pbo.locationNote === undefined &&
+    pbo.locationStatus === undefined &&
+    planSite === pbo.plan_site &&
+    planX === pbo.plan_x_pt &&
+    planY === pbo.plan_y_pt
   ) {
     return pbo;
   }
 
-  const clean: Pbo = { ...pbo };
+  const clean: Pbo = { ...pbo, ...planFields };
   delete clean.lat;
   delete clean.lng;
   delete clean.locationAccuracy;
   delete clean.locationUpdatedAt;
   delete clean.locationNote;
+  delete clean.locationStatus;
+  if (planSite === undefined) delete clean.plan_site;
+  if (planX === undefined) delete clean.plan_x_pt;
+  if (planY === undefined) delete clean.plan_y_pt;
   return clean;
 }

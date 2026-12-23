@@ -21,6 +21,9 @@ import {
   CheckCircle2,
   Box,
   Square,
+  MoreVertical,
+  Upload,
+  Undo2,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -51,11 +54,23 @@ import {
   type MapNote,
   type MapNoteKind,
 } from '../lib/mapNotes';
-import { buildGeoUri, formatCoords, hasPboLocation } from '../lib/pboLocation';
-import { resolvePboThroughRules } from '../lib/areaPboRules';
-import { clearPboLocation, deletePbo, savePbo, savePboLocation } from '../lib/repo';
-import type { Pbo } from '../lib/types';
+import { buildGeoUri, formatCoords, getLocationStatusDisplay, hasPboLocation } from '../lib/pboLocation';
+import { filterUnlocatedPbos } from '../lib/mapPboHelpers';
+import { savePboLocation } from '../lib/repo';
+import { PboImportModal } from '../components/PboImportModal';
+import { MapSearchBar } from '../components/MapSearchBar';
+import { MapPboFormModal } from '../components/MapPboFormModal';
 import {
+  loadLastImportUndo,
+  PBO_IMPORT_UNDO_EVENT,
+  undoLastPboImport,
+  type PboImportUndoSnapshot,
+} from '../lib/pboImport';
+import type { Pbo } from '../lib/types';
+import { createRecordResolvers } from '../lib/smartSearch';
+import {
+  buildAreaColorMap,
+  MEASURED_PBO_BORDER_COLOR,
   OfflineMapCanvas,
   type MapLayerVisibility,
   type MapViewportState,
@@ -64,7 +79,7 @@ import {
 
 const NOTE_KINDS: MapNoteKind[] = ['note', 'pole', 'chamber', 'cable', 'hazard'];
 
-type ActiveDrawer = 'none' | 'regions' | 'nearest';
+type ActiveDrawer = 'none' | 'regions' | 'nearest' | 'unlocated';
 type AddRegionMode = 'search' | 'viewport' | 'manual';
 
 interface MapPageProps {
@@ -74,7 +89,7 @@ interface MapPageProps {
 }
 
 export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps) {
-  const { areas, pbos, mergeRules, refresh } = useData();
+  const { areas, pbos, faults, customers, mergeRules, ignoredSuggestions, refresh } = useData();
   const { lang, tr } = useLanguage();
 
   const [regions, setRegions] = useState<OfflineMapRegion[]>([]);
@@ -119,23 +134,43 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
   // Selection & drag
   const [selectedPboId, setSelectedPboId] = useState<string | null>(null);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [highlightedPlace, setHighlightedPlace] = useState<{
+    lat: number;
+    lng: number;
+    label: string;
+    categoryLabel: string;
+  } | null>(null);
+  const [unlocatedTarget, setUnlocatedTarget] = useState<{
+    pbo?: Pbo;
+    areaCode: string;
+    areaId?: string;
+    pboNumber: string;
+    customerName?: string;
+  } | null>(null);
+  const [placingUnlocated, setPlacingUnlocated] = useState<{
+    pbo?: Pbo;
+    areaCode: string;
+    areaId?: string;
+    pboNumber: string;
+    customerName?: string;
+  } | null>(null);
+  const [placingSaving, setPlacingSaving] = useState(false);
   const [draggingPboId, setDraggingPboId] = useState<string | null>(null);
   const [dragPreviewCoords, setDragPreviewCoords] = useState<{ lat: number; lng: number } | null>(null);
 
   // Long-press / Drop menu
   const [dropCoords, setDropCoords] = useState<{ lat: number; lng: number } | null>(null);
 
-  // PBO Add/Edit modal
+  // PBO Add/Edit modal (MapPboFormModal)
   const [pboFormOpen, setPboFormOpen] = useState(false);
   const [pboFormEditing, setPboFormEditing] = useState<Pbo | null>(null);
   const [pboFormCoords, setPboFormCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [pboFormNumber, setPboFormNumber] = useState('');
-  const [pboFormAreaId, setPboFormAreaId] = useState('');
-  const [pboFormCapacity, setPboFormCapacity] = useState<8 | 16>(8);
-  const [pboFormNote, setPboFormNote] = useState('');
-  const [pboFormError, setPboFormError] = useState('');
-  const [pboFormSaving, setPboFormSaving] = useState(false);
-  const [pboDeleteConfirm, setPboDeleteConfirm] = useState<'none' | 'location' | 'box'>('none');
+  const [pboFormInitAreaId, setPboFormInitAreaId] = useState('');
+  const [pboFormInitAreaText, setPboFormInitAreaText] = useState('');
+  const [pboFormInitNumber, setPboFormInitNumber] = useState('');
+
+  // Unlocated boxes drawer search
+  const [unlocatedSearch, setUnlocatedSearch] = useState('');
 
   // Note Add/Edit modal
   const [noteFormOpen, setNoteFormOpen] = useState(false);
@@ -145,7 +180,62 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
   const [noteFormKind, setNoteFormKind] = useState<MapNoteKind>('note');
   const [noteFormText, setNoteFormText] = useState('');
 
+  // Top-bar ⋮ menu & PBO import/undo
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [undoSnap, setUndoSnap] = useState<PboImportUndoSnapshot | null>(() => loadLastImportUndo());
+
+  useEffect(() => {
+    const sync = () => setUndoSnap(loadLastImportUndo());
+    window.addEventListener(PBO_IMPORT_UNDO_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(PBO_IMPORT_UNDO_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  // Area filter (empty set = "كل الأحياء")
+  const [selectedAreaFilterIds, setSelectedAreaFilterIds] = useState<Set<string>>(() => new Set());
+
   const areaById = useMemo(() => new Map(areas.map((a) => [a.id, a])), [areas]);
+  const areaColorMap = useMemo(() => buildAreaColorMap(areas), [areas]);
+  const resolvers = useMemo(() => createRecordResolvers(areas, pbos), [areas, pbos]);
+
+  // Reuse existing merge-aware fault resolver to count open faults per PBO
+  const openFaultCountByPboId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of faults) {
+      if (f.status === 'completed') continue;
+      const { pbo } = resolvers.resolveFaultLinks(f);
+      if (!pbo) continue;
+      counts.set(pbo.id, (counts.get(pbo.id) ?? 0) + 1);
+    }
+    return counts;
+  }, [faults, resolvers]);
+
+  const locatedCountByAreaId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of pbos) {
+      if (!hasPboLocation(p)) continue;
+      counts.set(p.areaId, (counts.get(p.areaId) ?? 0) + 1);
+    }
+    return counts;
+  }, [pbos]);
+
+  const areasWithLocatedPbos = useMemo(
+    () =>
+      areas
+        .filter((a) => (locatedCountByAreaId.get(a.id) ?? 0) > 0)
+        .sort((a, b) => a.code.localeCompare(b.code, 'en')),
+    [areas, locatedCountByAreaId]
+  );
+
+  const filteredPbos = useMemo(() => {
+    if (selectedAreaFilterIds.size === 0) return pbos;
+    return pbos.filter((p) => selectedAreaFilterIds.has(p.areaId));
+  }, [pbos, selectedAreaFilterIds]);
+
   const selectedPbo = useMemo(
     () => (selectedPboId ? pbos.find((p) => p.id === selectedPboId) ?? null : null),
     [pbos, selectedPboId]
@@ -211,7 +301,7 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
   const locatedPbos = useMemo(() => {
     const refLat = userPos?.lat ?? viewport.lat;
     const refLng = userPos?.lng ?? viewport.lng;
-    return pbos
+    return filteredPbos
       .filter((p) => hasPboLocation(p))
       .map((p) => ({
         pbo: p,
@@ -219,9 +309,19 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
         distance: haversineMeters(refLat, refLng, p.lat as number, p.lng as number),
       }))
       .sort((a, b) => a.distance - b.distance);
-  }, [pbos, areaById, userPos, viewport.lat, viewport.lng]);
+  }, [filteredPbos, areaById, userPos, viewport.lat, viewport.lng]);
 
-  const unlocatedCount = pbos.length - locatedPbos.length;
+  const unlocatedCount = filteredPbos.length - locatedPbos.length;
+
+  const allUnlocatedPbos = useMemo(
+    () => filterUnlocatedPbos(pbos, areas, ''),
+    [pbos, areas]
+  );
+
+  const searchedUnlocatedPbos = useMemo(
+    () => filterUnlocatedPbos(pbos, areas, unlocatedSearch),
+    [pbos, areas, unlocatedSearch]
+  );
 
   const totalDownloadedBytes = useMemo(
     () => regions.reduce((sum, r) => sum + (r.byteSize || 0), 0),
@@ -411,134 +511,24 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
   };
 
   // ---------- Add/Edit PBO ----------
+  // Always starts EMPTY (area and number blank); nearest area is offered as a clickable suggestion only.
   const openAddPboAt = (lat: number, lng: number) => {
-    const suggestion = suggestNearestArea(lat, lng, pbos, areas);
     setDropCoords(null);
     setPboFormEditing(null);
     setPboFormCoords({ lat, lng });
-    setPboFormNumber('');
-    setPboFormAreaId(suggestion?.area.id ?? areas[0]?.id ?? '');
-    setPboFormCapacity(8);
-    setPboFormNote('');
-    setPboFormError('');
-    setPboDeleteConfirm('none');
+    setPboFormInitAreaId('');
+    setPboFormInitAreaText('');
+    setPboFormInitNumber('');
     setPboFormOpen(true);
   };
 
   const openEditPbo = (pbo: Pbo) => {
     setPboFormEditing(pbo);
     setPboFormCoords(hasPboLocation(pbo) ? { lat: pbo.lat as number, lng: pbo.lng as number } : null);
-    setPboFormNumber(pbo.number);
-    setPboFormAreaId(pbo.areaId);
-    setPboFormCapacity(pbo.capacity === 16 ? 16 : 8);
-    setPboFormNote(pbo.locationNote ?? '');
-    setPboFormError('');
-    setPboDeleteConfirm('none');
+    setPboFormInitAreaId(pbo.areaId);
+    setPboFormInitAreaText(areaById.get(pbo.areaId)?.code ?? '');
+    setPboFormInitNumber(pbo.number);
     setPboFormOpen(true);
-  };
-
-  const mergeMatchHint = useMemo(() => {
-    if (pboFormEditing || !pboFormNumber.trim() || !pboFormAreaId) return null;
-    const area = areaById.get(pboFormAreaId);
-    const res = resolvePboThroughRules(
-      pboFormNumber.trim(),
-      [{ areaId: pboFormAreaId, areaCode: area?.code }],
-      pbos,
-      mergeRules
-    );
-    if (res.appliedRule && res.pbo) {
-      return { rule: res.appliedRule, targetPbo: res.pbo };
-    }
-    return null;
-  }, [pboFormEditing, pboFormNumber, pboFormAreaId, areaById, pbos, mergeRules]);
-
-  const handleSavePboForm = async () => {
-    if (!pboFormNumber.trim()) {
-      setPboFormError(tr('رقم PBO مطلوب.', 'Numéro PBO requis.'));
-      return;
-    }
-    if (!pboFormAreaId) {
-      setPboFormError(tr('اختر الحي أولاً.', 'Choisissez une zone d’abord.'));
-      return;
-    }
-    if (!pboFormCoords) {
-      setPboFormError(tr('الإحداثيات مفقودة.', 'Coordonnées manquantes.'));
-      return;
-    }
-    setPboFormSaving(true);
-    setPboFormError('');
-    try {
-      let saved: Pbo;
-      if (!pboFormEditing && mergeMatchHint?.targetPbo) {
-        // Respect existing merge rules: update the merged target box's location instead of duplicating.
-        saved = await savePboLocation(mergeMatchHint.targetPbo.id, {
-          lat: pboFormCoords.lat,
-          lng: pboFormCoords.lng,
-          locationNote: pboFormNote,
-        });
-        showToast(
-          'success',
-          tr(
-            `حسب قاعدة الدمج، تم تحديث موقع PBO ${saved.number}.`,
-            `Selon la règle de fusion, PBO ${saved.number} a été mis à jour.`
-          )
-        );
-      } else {
-        saved = await savePbo(
-          pboFormAreaId,
-          pboFormNumber.trim(),
-          pboFormCapacity,
-          pboFormEditing?.id
-        );
-        saved = await savePboLocation(saved.id, {
-          lat: pboFormCoords.lat,
-          lng: pboFormCoords.lng,
-          locationNote: pboFormNote,
-          ...(pboFormEditing?.locationAccuracy !== undefined
-            ? { locationAccuracy: pboFormEditing.locationAccuracy }
-            : {}),
-        });
-        showToast(
-          'success',
-          pboFormEditing
-            ? tr(`تم تحديث PBO ${saved.number}.`, `PBO ${saved.number} mis à jour.`)
-            : tr(`تمت إضافة PBO ${saved.number} على الخريطة.`, `PBO ${saved.number} ajouté.`)
-        );
-      }
-      await refresh();
-      setSelectedPboId(saved.id);
-      setPboFormOpen(false);
-    } catch (e) {
-      if ((e as Error).message === 'duplicate') {
-        setPboFormError(
-          tr('يوجد صندوق PBO بهذا الرقم في نفس الحي مسبقاً.', 'Ce numéro PBO existe déjà dans cette zone.')
-        );
-      } else {
-        setPboFormError(tr('تعذّر الحفظ.', 'Impossible d’enregistrer.'));
-      }
-    } finally {
-      setPboFormSaving(false);
-    }
-  };
-
-  const handleDeletePboFromForm = async (mode: 'location' | 'box') => {
-    if (!pboFormEditing) return;
-    setPboFormSaving(true);
-    try {
-      if (mode === 'location') {
-        await clearPboLocation(pboFormEditing.id);
-        showToast('success', tr('تم مسح موقع الصندوق (العلبة محفوظة).', 'Position supprimée.'));
-      } else {
-        await deletePbo(pboFormEditing.id);
-        showToast('success', tr('تم حذف صندوق PBO.', 'Boîte PBO supprimée.'));
-      }
-      await refresh();
-      setSelectedPboId(null);
-      setPboFormOpen(false);
-      setPboDeleteConfirm('none');
-    } finally {
-      setPboFormSaving(false);
-    }
   };
 
   const handleStartDragPbo = (pbo: Pbo) => {
@@ -624,6 +614,75 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
     return suggestNearestArea(pboFormCoords.lat, pboFormCoords.lng, pbos, areas);
   }, [pboFormCoords, pboFormEditing, pbos, areas]);
 
+  const focusLocatedPbo = useCallback(
+    (pbo: Pbo) => {
+      if (!hasPboLocation(pbo)) return;
+      setDrawer('none');
+      setSelectedNoteId(null);
+      setHighlightedPlace(null);
+      setUnlocatedTarget(null);
+      setPlacingUnlocated(null);
+      setSelectedAreaFilterIds((prev) => {
+        if (prev.size === 0 || prev.has(pbo.areaId)) return prev;
+        const next = new Set(prev);
+        next.add(pbo.areaId);
+        return next;
+      });
+      setSelectedPboId(pbo.id);
+      setViewport({
+        lat: pbo.lat as number,
+        lng: pbo.lng as number,
+        zoom: 17.6,
+      });
+    },
+    []
+  );
+
+  const handleSaveUnlocatedPlacement = async (coords: { lat: number; lng: number }) => {
+    if (!placingUnlocated || placingSaving) return;
+    if (!placingUnlocated.pbo) {
+      // No PBO record yet — open the Add PBO form prefilled with these coordinates & details
+      const target = placingUnlocated;
+      setPlacingUnlocated(null);
+      setUnlocatedTarget(null);
+      setDropCoords(null);
+      setPboFormEditing(null);
+      setPboFormCoords(coords);
+      setPboFormInitAreaId(target.areaId ?? '');
+      setPboFormInitAreaText(target.areaCode && target.areaCode !== '—' ? target.areaCode : '');
+      setPboFormInitNumber(target.pboNumber);
+      setPboFormOpen(true);
+      return;
+    }
+
+    setPlacingSaving(true);
+    try {
+      const saved = await savePboLocation(placingUnlocated.pbo.id, {
+        lat: coords.lat,
+        lng: coords.lng,
+      });
+      await refresh();
+      setPlacingUnlocated(null);
+      setUnlocatedTarget(null);
+      setSelectedAreaFilterIds((prev) => {
+        if (prev.size === 0 || prev.has(saved.areaId)) return prev;
+        const next = new Set(prev);
+        next.add(saved.areaId);
+        return next;
+      });
+      setSelectedPboId(saved.id);
+      setViewport({ lat: coords.lat, lng: coords.lng, zoom: 17.6 });
+      showToast(
+        'success',
+        tr(`تم تحديد موقع PBO ${saved.number}.`, `Position PBO ${saved.number} enregistrée.`)
+      );
+    } catch {
+      showToast('error', tr('تعذّر حفظ موقع الصندوق.', 'Impossible d’enregistrer la position.'));
+    } finally {
+      setPlacingSaving(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-navy-950 flex flex-col">
       {/* Top Bar */}
@@ -678,11 +737,172 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
               <Layers size={14} />
               <span>{tr('المناطق', 'Zones')}</span>
             </button>
+            <div className="relative">
+              <button
+                type="button"
+                aria-label={tr('المزيد', 'Plus')}
+                onClick={() => setMenuOpen((v) => !v)}
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors ${
+                  menuOpen
+                    ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-300'
+                    : 'bg-navy-800 border-navy-600/70 text-gray-200'
+                }`}
+              >
+                <MoreVertical size={16} />
+              </button>
+              {menuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setMenuOpen(false)}
+                  />
+                  <div className="absolute end-0 top-11 z-50 min-w-[195px] rounded-2xl bg-navy-900 border border-navy-600/80 shadow-2xl p-1.5 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setImportOpen(true);
+                      }}
+                      className="w-full text-start px-3 py-2.5 rounded-xl hover:bg-navy-800 text-xs font-bold text-emerald-200 inline-flex items-center gap-2"
+                    >
+                      <Upload size={14} />
+                      <span>{tr('استيراد من ملف', 'Importer un fichier')}</span>
+                    </button>
+                    {undoSnap && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setMenuOpen(false);
+                          const res = await undoLastPboImport();
+                          await refresh();
+                          setUndoSnap(loadLastImportUndo());
+                          if (res) {
+                            showToast(
+                              'success',
+                              tr(
+                                `تم التراجع (استعادة ${res.restoredPbos}، حذف ${res.removedPbos}).`,
+                                `Import annulé (${res.restoredPbos} restaurés, ${res.removedPbos} supprimés).`
+                              )
+                            );
+                          }
+                        }}
+                        className="w-full text-start px-3 py-2.5 rounded-xl hover:bg-navy-800 text-xs font-bold text-amber-200 inline-flex items-center gap-2"
+                      >
+                        <Undo2 size={14} />
+                        <span>{tr('تراجع عن آخر استيراد', 'Annuler dernier import')}</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
 
-        {/* Layer toggles */}
+        {/* Local Search Bar (zero network requests) */}
+        <MapSearchBar
+          areas={areas}
+          pbos={pbos}
+          faults={faults}
+          customers={customers}
+          features={features}
+          notes={notes}
+          openFaultCountByPboId={openFaultCountByPboId}
+          onSelectPbo={(item) => {
+            if (item.hasLocation) {
+              focusLocatedPbo(item.pbo);
+            } else {
+              setDrawer('none');
+              setSelectedPboId(null);
+              setSelectedNoteId(null);
+              setHighlightedPlace(null);
+              setPlacingUnlocated(null);
+              setUnlocatedTarget({
+                pbo: item.pbo,
+                areaCode: item.area?.code ?? '—',
+                areaId: item.pbo.areaId,
+                pboNumber: item.pbo.number,
+              });
+            }
+          }}
+          onSelectArea={(item) => {
+            setDrawer('none');
+            setSelectedPboId(null);
+            setSelectedNoteId(null);
+            setHighlightedPlace(null);
+            setUnlocatedTarget(null);
+            setPlacingUnlocated(null);
+            setSelectedAreaFilterIds(new Set([item.area.id]));
+            if (item.center) {
+              setViewport({ lat: item.center.lat, lng: item.center.lng, zoom: 15.2 });
+            } else {
+              showToast(
+                'warning',
+                tr(
+                  `الحي ${item.area.code} لا يحتوي على صناديق محددة الموقع بعد.`,
+                  `La zone ${item.area.code} n’a aucun PBO localisé.`
+                )
+              );
+            }
+          }}
+          onSelectPlace={(item) => {
+            setDrawer('none');
+            setSelectedPboId(null);
+            setUnlocatedTarget(null);
+            setPlacingUnlocated(null);
+            if (item.source === 'note' && item.note) {
+              setHighlightedPlace(null);
+              setSelectedNoteId(item.note.id);
+              setViewport({ lat: item.lat, lng: item.lng, zoom: 17.5 });
+            } else {
+              setSelectedNoteId(null);
+              setHighlightedPlace({
+                lat: item.lat,
+                lng: item.lng,
+                label: item.name,
+                categoryLabel: lang === 'fr' ? item.categoryLabelFr : item.categoryLabelAr,
+              });
+              setViewport({ lat: item.lat, lng: item.lng, zoom: 17.2 });
+            }
+          }}
+          onSelectCustomer={(item) => {
+            if (item.pbo && item.hasLocation) {
+              focusLocatedPbo(item.pbo);
+            } else {
+              setDrawer('none');
+              setSelectedPboId(null);
+              setSelectedNoteId(null);
+              setHighlightedPlace(null);
+              setPlacingUnlocated(null);
+              setUnlocatedTarget({
+                pbo: item.pbo,
+                areaCode: item.areaCode || '—',
+                areaId: item.areaId,
+                pboNumber: item.pboNumber || '',
+                customerName: item.customerName,
+              });
+            }
+          }}
+        />
+
+        {/* Layer toggles + Unlocated boxes button */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <button
+            type="button"
+            onClick={() => setDrawer((d) => (d === 'unlocated' ? 'none' : 'unlocated'))}
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold shrink-0 inline-flex items-center gap-1 transition-colors ${
+              drawer === 'unlocated'
+                ? 'bg-amber-500/25 border-amber-400/70 text-amber-200'
+                : allUnlocatedPbos.length > 0
+                  ? 'bg-amber-500/12 border-amber-400/45 text-amber-200'
+                  : 'bg-navy-800/70 border-navy-700 text-gray-400'
+            }`}
+          >
+            <MapPin size={12} />
+            <span>{tr('صناديق بلا موقع', 'Sans position')}</span>
+            <span className="tabular-nums opacity-90">({allUnlocatedPbos.length})</span>
+          </button>
+          <span className="w-px h-4 bg-navy-700 shrink-0" />
           {(
             [
               { key: 'buildings', label: tr('المباني', 'Bâtiments') },
@@ -709,13 +929,63 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
             );
           })}
         </div>
+
+        {/* Area filter (all areas or pick one/multiple) */}
+        {areasWithLocatedPbos.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedAreaFilterIds(new Set())}
+              className={`px-2.5 py-1 rounded-lg border text-[10.5px] font-bold shrink-0 transition-colors ${
+                selectedAreaFilterIds.size === 0
+                  ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                  : 'bg-navy-800/70 border-navy-700 text-gray-400'
+              }`}
+            >
+              {tr('كل الأحياء', 'Toutes zones')}
+            </button>
+            {areasWithLocatedPbos.map((area) => {
+              const active = selectedAreaFilterIds.has(area.id);
+              const swatch = areaColorMap.get(area.id) ?? '#38bdf8';
+              const count = locatedCountByAreaId.get(area.id) ?? 0;
+              return (
+                <button
+                  key={area.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setSelectedAreaFilterIds((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(area.id)) next.delete(area.id);
+                      else next.add(area.id);
+                      return next;
+                    });
+                  }}
+                  className={`px-2 py-1 rounded-lg border text-[10.5px] font-bold shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                    active
+                      ? 'bg-navy-700 text-gray-100'
+                      : 'bg-navy-800/70 border-navy-700 text-gray-400'
+                  }`}
+                  style={active ? { borderColor: swatch } : undefined}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: swatch }}
+                  />
+                  <span dir="ltr">{area.code}</span>
+                  <span className="text-[9.5px] opacity-75 tabular-nums">({count})</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Main Map Area */}
       <div className="relative flex-1 min-h-0">
         <OfflineMapCanvas
           features={features}
-          pbos={pbos}
+          pbos={filteredPbos}
           areas={areas}
           notes={notes}
           layers={layers}
@@ -727,24 +997,97 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
           draggingPboId={draggingPboId}
           dragPreviewCoords={dragPreviewCoords}
           onDragPreviewChange={setDragPreviewCoords}
+          areaColorMap={areaColorMap}
+          openFaultCountByPboId={openFaultCountByPboId}
+          highlightedPlace={highlightedPlace}
           onSelectPbo={(pbo) => {
             setSelectedNoteId(null);
+            setHighlightedPlace(null);
+            setUnlocatedTarget(null);
             setSelectedPboId(pbo.id);
           }}
           onSelectNote={(note) => {
             setSelectedPboId(null);
+            setHighlightedPlace(null);
+            setUnlocatedTarget(null);
             setSelectedNoteId(note.id);
           }}
           onLongPress={(lat, lng) => {
+            if (placingUnlocated) {
+              void handleSaveUnlocatedPlacement({ lat, lng });
+              return;
+            }
             setSelectedPboId(null);
             setSelectedNoteId(null);
+            setHighlightedPlace(null);
+            setUnlocatedTarget(null);
             setDropCoords({ lat, lng });
           }}
-          onEmptyTap={() => {
+          onEmptyTap={(lat, lng) => {
+            if (placingUnlocated) {
+              void handleSaveUnlocatedPlacement({ lat, lng });
+              return;
+            }
             setSelectedPboId(null);
             setSelectedNoteId(null);
+            setHighlightedPlace(null);
           }}
         />
+
+        {/* Crosshair & banner when placing an unlocated PBO */}
+        {placingUnlocated && (
+          <>
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-10">
+              <div className="relative flex items-center justify-center">
+                <div className="w-10 h-10 rounded-full border-2 border-[#39FF14] bg-[#39FF14]/15 shadow-[0_0_18px_rgba(57,255,20,0.45)]" />
+                <div className="absolute w-2 h-2 rounded-full bg-[#39FF14]" />
+              </div>
+            </div>
+            <div className="absolute top-3 inset-x-3 z-20 rounded-2xl bg-navy-900/95 border border-[#39FF14]/70 p-3 shadow-2xl space-y-2">
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#39FF14] truncate">
+                  {tr(
+                    `حدّد مكان ${placingUnlocated.areaCode} PBO ${placingUnlocated.pboNumber || '?'}`,
+                    `Placer ${placingUnlocated.areaCode} PBO ${placingUnlocated.pboNumber || '?'}`
+                  )}
+                </p>
+                <p className="text-[10.5px] text-gray-300 leading-snug">
+                  {tr(
+                    'اضغط مباشرة على مكان الصندوق على الخريطة، أو حرّكها تحت الدائرة الخضراء ثم اضغط حفظ.',
+                    'Touchez l’emplacement sur la carte ou placez-le sous le cercle vert.'
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={placingSaving}
+                  onClick={() => void handleSaveUnlocatedPlacement({ lat: viewport.lat, lng: viewport.lng })}
+                  className="flex-1 h-9 rounded-xl bg-[#39FF14]/20 border border-[#39FF14]/70 text-[#39FF14] text-xs font-extrabold disabled:opacity-50"
+                >
+                  {placingSaving ? tr('جارٍ الحفظ...', '...') : tr('حفظ الموقع هنا', 'Enregistrer ici')}
+                </button>
+                {userPos && (
+                  <button
+                    type="button"
+                    disabled={placingSaving}
+                    onClick={() => void handleSaveUnlocatedPlacement({ lat: userPos.lat, lng: userPos.lng })}
+                    className="h-9 px-2.5 rounded-xl bg-blue-500/20 border border-blue-400/60 text-blue-200 text-[11px] font-bold"
+                  >
+                    {tr('موقعي', 'Mon GPS')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPlacingUnlocated(null)}
+                  className="h-9 px-2.5 rounded-xl bg-navy-800 border border-navy-600 text-gray-300 text-[11px] font-bold"
+                >
+                  {tr('إلغاء', 'Annuler')}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
 
         {/* Toast feedback */}
         {toast && (
@@ -854,18 +1197,52 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
         </div>
 
         {/* Selected PBO floating card */}
-        {selectedPbo && !draggingPboId && drawer === 'none' && (
-          <div className="absolute bottom-9 start-3 end-16 z-20 rounded-2xl bg-navy-900/95 border border-[#39FF14]/45 p-3 shadow-2xl">
+        {selectedPbo && !draggingPboId && drawer === 'none' && (() => {
+          const areaObj = areaById.get(selectedPbo.areaId);
+          const areaColor = areaColorMap.get(selectedPbo.areaId) ?? '#38bdf8';
+          const isMeasured = selectedPbo.locationStatus === 'measured';
+          const sd = getLocationStatusDisplay(selectedPbo.locationStatus, lang);
+          const openFaults = openFaultCountByPboId.get(selectedPbo.id) ?? 0;
+          return (
+          <div
+            className="absolute bottom-9 start-3 end-16 z-20 rounded-2xl bg-navy-900/95 border p-3 shadow-2xl"
+            style={{ borderColor: isMeasured ? MEASURED_PBO_BORDER_COLOR : areaColor }}
+          >
             <div className="flex items-start justify-between gap-2 mb-2">
-              <div className="min-w-0">
-                <p className="text-sm font-extrabold text-[#39FF14] truncate">
-                  PBO {selectedPbo.number}
-                </p>
-                <p className="text-[11px] text-gray-300 truncate">
-                  {areaById.get(selectedPbo.areaId)?.code || '—'} · {selectedPbo.capacity} {tr('منفذ', 'ports')}
-                </p>
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: isMeasured ? MEASURED_PBO_BORDER_COLOR : areaColor }}
+                  />
+                  <p className="text-sm font-extrabold text-gray-100 truncate">
+                    PBO {selectedPbo.number}
+                  </p>
+                  {sd && (
+                    <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${sd.className}`}>
+                      {sd.label}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 flex-wrap text-[11px] text-gray-300">
+                  <span dir="ltr" className="font-bold" style={{ color: areaColor }}>
+                    {areaObj?.code || '—'}
+                  </span>
+                  <span className="text-gray-600">·</span>
+                  <span>{selectedPbo.capacity} {tr('منفذ', 'ports')}</span>
+                  <span className="text-gray-600">·</span>
+                  <span
+                    className={`font-bold tabular-nums ${
+                      openFaults > 0 ? 'text-red-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    {openFaults > 0
+                      ? tr(`${openFaults} عطل مفتوح`, `${openFaults} ouvert(s)`)
+                      : tr('لا أعطال مفتوحة', '0 ouvert')}
+                  </span>
+                </div>
                 {selectedPbo.locationNote && (
-                  <p className="text-[11px] text-amber-200/90 mt-0.5 line-clamp-2">
+                  <p className="text-[11px] text-amber-200/90 line-clamp-2">
                     {selectedPbo.locationNote}
                   </p>
                 )}
@@ -909,7 +1286,8 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* Selected General Note floating card */}
         {selectedNote && drawer === 'none' && (
@@ -953,6 +1331,97 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
           </div>
         )}
 
+        {/* Highlighted Offline Place floating card */}
+        {highlightedPlace && !selectedPbo && !selectedNote && drawer === 'none' && !placingUnlocated && (
+          <div className="absolute bottom-9 start-3 end-16 z-20 rounded-2xl bg-navy-900/95 border border-cyan-400/55 p-3 shadow-2xl">
+            <div className="flex items-start justify-between gap-2 mb-2">
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-cyan-200 truncate">
+                  {highlightedPlace.label}
+                </p>
+                <p className="text-[10px] text-gray-400">{highlightedPlace.categoryLabel}</p>
+                <p dir="ltr" className="text-[10px] font-mono text-gray-400 mt-0.5">
+                  {formatCoords(highlightedPlace.lat, highlightedPlace.lng)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHighlightedPlace(null)}
+                className="w-7 h-7 rounded-lg bg-navy-800 text-gray-400 flex items-center justify-center shrink-0"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const p = highlightedPlace;
+                  setDropCoords({ lat: p.lat, lng: p.lng });
+                }}
+                className="flex-1 h-8 rounded-lg bg-cyan-500/15 border border-cyan-400/45 text-cyan-200 text-[11px] font-bold inline-flex items-center justify-center gap-1"
+              >
+                <MapPin size={12} />
+                <span>{tr('إضافة هنا', 'Ajouter ici')}</span>
+              </button>
+              <a
+                href={buildGeoUri(highlightedPlace.lat, highlightedPlace.lng, highlightedPlace.label)}
+                className="h-8 px-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold inline-flex items-center justify-center gap-1"
+              >
+                <Navigation size={12} />
+                <span>{tr('ملاحة', 'Aller')}</span>
+              </a>
+            </div>
+          </div>
+        )}
+
+        {/* Unlocated PBO / Customer box floating card */}
+        {unlocatedTarget && !selectedPbo && !placingUnlocated && drawer === 'none' && (
+          <div className="absolute bottom-9 start-3 end-16 z-20 rounded-2xl bg-navy-900/95 border border-amber-400/65 p-3 shadow-2xl space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-xs font-extrabold text-amber-200 flex items-center gap-1.5">
+                  <TriangleAlert size={14} className="shrink-0" />
+                  <span>{tr('الصندوق بلا موقع', 'PBO sans position')}</span>
+                </p>
+                <p dir="ltr" className="text-sm font-extrabold text-gray-100 truncate">
+                  {unlocatedTarget.areaCode}
+                  {unlocatedTarget.pboNumber ? ` · PBO ${unlocatedTarget.pboNumber}` : ''}
+                </p>
+                {unlocatedTarget.customerName && (
+                  <p className="text-[11px] text-gray-400 truncate">
+                    {tr('الزبون:', 'Abonné :')} {unlocatedTarget.customerName}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnlocatedTarget(null)}
+                className="w-7 h-7 rounded-lg bg-navy-800 text-gray-400 flex items-center justify-center shrink-0"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setPlacingUnlocated(unlocatedTarget);
+                if (userPos) {
+                  setViewport((cur) => ({
+                    lat: userPos.lat,
+                    lng: userPos.lng,
+                    zoom: Math.max(cur.zoom, 16.5),
+                  }));
+                }
+              }}
+              className="w-full h-9 rounded-xl bg-[#39FF14]/20 border border-[#39FF14]/65 text-[#39FF14] text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+            >
+              <MapPin size={14} />
+              <span>{tr('حدّد مكانه', 'Définir sa position')}</span>
+            </button>
+          </div>
+        )}
+
         {/* Drawer: Regions Manager */}
         {drawer === 'regions' && (
           <div className="absolute inset-x-0 bottom-0 z-30 max-h-[68vh] rounded-t-3xl bg-navy-900 border-t border-navy-600/80 shadow-2xl flex flex-col">
@@ -980,6 +1449,41 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
             </div>
 
             <div className="overflow-y-auto p-3 space-y-2.5 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              {/* Area border color key */}
+              <div className="rounded-2xl bg-navy-850 border border-navy-700/80 p-3 space-y-2">
+                <p className="text-[11px] font-extrabold text-gray-200">
+                  {tr('مفتاح ألوان حدود الصناديق', 'Légende des couleurs PBO')}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-navy-900 border border-[#39FF14]/70 px-2 py-1 text-[10.5px] font-bold text-[#39FF14]">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: MEASURED_PBO_BORDER_COLOR }}
+                    />
+                    <span>{tr('موقع مقاس', 'Mesuré')}</span>
+                  </span>
+                  {areasWithLocatedPbos.map((area) => {
+                    const swatch = areaColorMap.get(area.id) ?? '#38bdf8';
+                    return (
+                      <span
+                        key={area.id}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-navy-900 border px-2 py-1 text-[10.5px] font-bold text-gray-200"
+                        style={{ borderColor: swatch }}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: swatch }}
+                        />
+                        <span dir="ltr">{area.code}</span>
+                        <span className="text-[9.5px] text-gray-400 tabular-nums">
+                          ({locatedCountByAreaId.get(area.id) ?? 0})
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+
               {addRegionOpen && (
                 <div className="rounded-2xl bg-navy-850 border border-cyan-500/35 p-3 space-y-2.5">
                   <div className="grid grid-cols-3 gap-1.5 text-[11px]">
@@ -1270,6 +1774,110 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
             </div>
           </div>
         )}
+
+        {/* Drawer: Unlocated PBOs List ("صناديق بلا موقع") */}
+        {drawer === 'unlocated' && (
+          <div className="absolute inset-x-0 bottom-0 z-30 max-h-[68vh] rounded-t-3xl bg-navy-900 border-t border-amber-400/50 shadow-2xl flex flex-col">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-navy-700/70">
+              <div className="min-w-0">
+                <p className="text-sm font-extrabold text-amber-200">
+                  {tr(`صناديق بلا موقع (${allUnlocatedPbos.length})`, `PBO sans position (${allUnlocatedPbos.length})`)}
+                </p>
+                <p className="text-[10px] text-gray-400">
+                  {tr(
+                    'اختر صندوقاً ثم اضغط مكانه على الخريطة لوضع موقعه.',
+                    'Choisissez un PBO puis touchez son emplacement sur la carte.'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawer('none')}
+                className="w-8 h-8 rounded-xl bg-navy-800 text-gray-400 flex items-center justify-center shrink-0"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="px-3 pt-2.5 pb-1.5 border-b border-navy-800">
+              <div className="relative">
+                <Search size={14} className="absolute start-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+                <input
+                  type="text"
+                  value={unlocatedSearch}
+                  onChange={(e) => setUnlocatedSearch(e.target.value)}
+                  placeholder={tr('ابحث بالحي أو رقم PBO...', 'Rechercher par zone ou N° PBO...')}
+                  className="w-full h-9 rounded-xl bg-navy-950 border border-navy-600 focus:border-amber-400/60 focus:outline-none ps-8 pe-8 text-xs text-gray-100"
+                />
+                {unlocatedSearch && (
+                  <button
+                    type="button"
+                    aria-label={tr('مسح البحث', 'Effacer')}
+                    onClick={() => setUnlocatedSearch('')}
+                    className="absolute end-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md text-gray-400 hover:text-gray-200 flex items-center justify-center"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="overflow-y-auto p-3 space-y-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+              {allUnlocatedPbos.length === 0 ? (
+                <div className="text-center py-6 text-xs text-emerald-300 font-semibold">
+                  {tr('كل الصناديق المسجّلة لها مواقع على الخريطة!', 'Tous les PBO sont localisés !')}
+                </div>
+              ) : searchedUnlocatedPbos.length === 0 ? (
+                <div className="text-center py-6 text-xs text-gray-400">
+                  {tr('لا توجد نتائج مطابقة للبحث.', 'Aucun résultat.')}
+                </div>
+              ) : (
+                searchedUnlocatedPbos.map(({ pbo, area }) => {
+                  const openFaults = openFaultCountByPboId.get(pbo.id) ?? 0;
+                  return (
+                    <button
+                      key={pbo.id}
+                      type="button"
+                      onClick={() => {
+                        setDrawer('none');
+                        setSelectedPboId(null);
+                        setSelectedNoteId(null);
+                        setHighlightedPlace(null);
+                        setUnlocatedTarget(null);
+                        setPlacingUnlocated({
+                          pbo,
+                          areaCode: area?.code ?? '—',
+                          areaId: pbo.areaId,
+                          pboNumber: pbo.number,
+                        });
+                      }}
+                      className="w-full rounded-2xl bg-navy-850 border border-navy-700/80 hover:border-[#39FF14]/55 px-3 py-2.5 flex items-center justify-between gap-2 text-start transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p dir="ltr" className="text-xs font-extrabold text-gray-100 truncate">
+                          <span className="text-amber-300">{area?.code || '—'}</span>
+                          <span className="text-gray-500 mx-1">·</span>
+                          <span>PBO {pbo.number}</span>
+                        </p>
+                        <p className="text-[10.5px] text-gray-400 mt-0.5 tabular-nums truncate">
+                          {pbo.capacity} {tr('منفذ', 'ports')}
+                          {openFaults > 0 && (
+                            <span className="text-red-300 font-bold ms-1.5">
+                              · {tr(`${openFaults} عطل مفتوح`, `${openFaults} ouvert(s)`)}
+                            </span>
+                          )}
+                          {pbo.locationNote && ` · ${pbo.locationNote}`}
+                        </p>
+                      </div>
+                      <span className="px-2 py-1 rounded-lg bg-[#39FF14]/15 border border-[#39FF14]/45 text-[#39FF14] text-[10px] font-extrabold shrink-0 inline-flex items-center gap-1">
+                        <MapPin size={11} />
+                        <span>{tr('ضع موقعه', 'Placer')}</span>
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Drop Choice Modal (Long press or "هنا") */}
@@ -1314,168 +1922,48 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
           document.body
         )}
 
-      {/* Add / Edit PBO Modal */}
-      {pboFormOpen &&
-        createPortal(
-          <div className="fixed inset-0 z-[95] flex items-center justify-center p-4" role="dialog" aria-modal="true">
-            <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={() => setPboFormOpen(false)} />
-            <div className="relative z-10 w-full max-w-sm rounded-3xl bg-navy-850 border border-navy-600/80 p-5 shadow-2xl space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-extrabold text-gray-100">
-                  {pboFormEditing
-                    ? tr(`تعديل PBO ${pboFormEditing.number}`, `Modifier PBO ${pboFormEditing.number}`)
-                    : tr('إضافة صندوق PBO', 'Nouvelle boîte PBO')}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setPboFormOpen(false)}
-                  className="w-8 h-8 rounded-xl bg-navy-700 text-gray-400 flex items-center justify-center"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-
-              {pboFormCoords && (
-                <p dir="ltr" className="text-[10px] font-mono text-gray-400 bg-navy-900/70 rounded-lg px-2.5 py-1.5">
-                  {formatCoords(pboFormCoords.lat, pboFormCoords.lng)}
-                </p>
-              )}
-
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-300 mb-1">
-                  {tr('رقم PBO', 'Numéro PBO')}
-                </label>
-                <input
-                  type="text"
-                  value={pboFormNumber}
-                  onChange={(e) => setPboFormNumber(e.target.value)}
-                  placeholder="12"
-                  className="w-full rounded-xl bg-navy-900 border border-navy-600 px-3 py-2 text-xs text-gray-100"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-300 mb-1">
-                  {tr('الحي', 'Zone')}
-                  {nearestSuggestion && !pboFormEditing && (
-                    <span className="text-cyan-300 font-normal ms-1.5">
-                      ({tr('الأقرب مقترح:', 'Proche :')} {nearestSuggestion.area.code})
-                    </span>
-                  )}
-                </label>
-                <select
-                  value={pboFormAreaId}
-                  onChange={(e) => setPboFormAreaId(e.target.value)}
-                  className="w-full rounded-xl bg-navy-900 border border-navy-600 px-3 py-2 text-xs text-gray-100"
-                >
-                  <option value="">{tr('اختر الحي...', 'Choisir...')}</option>
-                  {areas.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.code}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                {([8, 16] as const).map((cap) => (
-                  <button
-                    key={cap}
-                    type="button"
-                    onClick={() => setPboFormCapacity(cap)}
-                    className={`py-2 rounded-xl border text-xs font-bold ${
-                      pboFormCapacity === cap
-                        ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
-                        : 'bg-navy-900 border-navy-700 text-gray-400'
-                    }`}
-                  >
-                    {cap} {tr('منافذ', 'ports')}
-                  </button>
-                ))}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-300 mb-1">
-                  {tr('ملاحظة (اختيارية)', 'Note (optionnelle)')}
-                </label>
-                <textarea
-                  rows={2}
-                  value={pboFormNote}
-                  onChange={(e) => setPboFormNote(e.target.value)}
-                  placeholder={tr('مثال: قرب العمود الأزرق / بوابة المدرسة', 'Ex: près du poteau bleu')}
-                  className="w-full rounded-xl bg-navy-900 border border-navy-600 px-3 py-2 text-xs text-gray-100 resize-none"
-                />
-              </div>
-
-              {mergeMatchHint && (
-                <p className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-400/35 rounded-xl px-3 py-2 leading-snug">
-                  {tr(
-                    `حسب قاعدة الدمج، سيُربط هذا الرقم بعلبة PBO ${mergeMatchHint.targetPbo.number} ويُحدّث موقعها دون تكرار.`,
-                    `Selon la règle de fusion, la position de PBO ${mergeMatchHint.targetPbo.number} sera mise à jour.`
-                  )}
-                </p>
-              )}
-
-              {pboFormError && (
-                <p className="text-[11px] text-red-300 bg-red-500/10 border border-red-400/35 rounded-xl px-3 py-2">
-                  {pboFormError}
-                </p>
-              )}
-
-              <button
-                type="button"
-                disabled={pboFormSaving}
-                onClick={() => void handleSavePboForm()}
-                className="w-full min-h-[42px] rounded-xl bg-[#39FF14]/20 border border-[#39FF14]/60 text-[#39FF14] text-xs font-extrabold disabled:opacity-50"
-              >
-                {pboFormSaving ? tr('جارٍ الحفظ...', '...') : tr('حفظ الصندوق والموقع', 'Enregistrer')}
-              </button>
-
-              {pboFormEditing && (
-                <div className="pt-2 border-t border-navy-700/70 space-y-2">
-                  {pboDeleteConfirm === 'none' ? (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPboDeleteConfirm('location')}
-                        className="flex-1 h-9 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-200 text-[11px] font-bold"
-                      >
-                        {tr('حذف الموقع فقط', 'Effacer position')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPboDeleteConfirm('box')}
-                        className="flex-1 h-9 rounded-xl bg-red-500/10 border border-red-500/35 text-red-300 text-[11px] font-bold"
-                      >
-                        {tr('حذف العلبة', 'Supprimer PBO')}
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void handleDeletePboFromForm(pboDeleteConfirm)}
-                        className="flex-1 h-9 rounded-xl bg-red-500/25 border border-red-400/60 text-red-100 text-xs font-extrabold"
-                      >
-                        {pboDeleteConfirm === 'location'
-                          ? tr('تأكيد مسح الموقع', 'Confirmer')
-                          : tr('تأكيد حذف العلبة', 'Confirmer')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPboDeleteConfirm('none')}
-                        className="h-9 px-3 rounded-xl bg-navy-800 text-gray-300 text-xs font-bold"
-                      >
-                        {tr('إلغاء', 'Annuler')}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>,
-          document.body
-        )}
+      {/* Add / Edit PBO Modal (Area-first combobox, link/replace flows, #39FF14 suggestions) */}
+      <MapPboFormModal
+        open={pboFormOpen}
+        editingPbo={pboFormEditing}
+        coords={pboFormCoords}
+        initialAreaId={pboFormInitAreaId}
+        initialAreaText={pboFormInitAreaText}
+        initialNumber={pboFormInitNumber}
+        areas={areas}
+        pbos={pbos}
+        mergeRules={mergeRules}
+        ignoredSuggestions={ignoredSuggestions}
+        openFaultCountByPboId={openFaultCountByPboId}
+        nearestSuggestion={nearestSuggestion}
+        onClose={() => setPboFormOpen(false)}
+        onRefreshData={refresh}
+        onSaved={async (saved, message) => {
+          await refresh();
+          setSelectedAreaFilterIds((prev) => {
+            if (prev.size === 0 || prev.has(saved.areaId)) return prev;
+            const next = new Set(prev);
+            next.add(saved.areaId);
+            return next;
+          });
+          setSelectedPboId(saved.id);
+          if (hasPboLocation(saved)) {
+            setViewport((cur) => ({
+              lat: saved.lat as number,
+              lng: saved.lng as number,
+              zoom: Math.max(cur.zoom, 16.5),
+            }));
+          }
+          setPboFormOpen(false);
+          showToast('success', message);
+        }}
+        onDeleted={async (message) => {
+          await refresh();
+          setSelectedPboId(null);
+          setPboFormOpen(false);
+          showToast('success', message);
+        }}
+      />
 
       {/* Add / Edit General Note Modal */}
       {noteFormOpen &&
@@ -1568,6 +2056,30 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
           </div>,
           document.body
         )}
+
+      <PboImportModal
+        open={importOpen}
+        areas={areas}
+        pbos={pbos}
+        onClose={() => setImportOpen(false)}
+        onImported={async (res) => {
+          await refresh();
+          setUndoSnap(loadLastImportUndo());
+          showToast(
+            'success',
+            tr(
+              `تم الاستيراد: ${res.created} جديد، ${res.linked} رُبط، ${res.replaced} استُبدل.`,
+              `Import : ${res.created} nouveaux, ${res.linked} liés, ${res.replaced} remplacés.`
+            )
+          );
+        }}
+        onUndone={async (msg) => {
+          await refresh();
+          setUndoSnap(loadLastImportUndo());
+          showToast('success', msg);
+        }}
+      />
+
     </div>
   );
 }
