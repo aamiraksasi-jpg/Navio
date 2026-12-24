@@ -3,6 +3,7 @@ import { ShieldCheck, TriangleAlert } from 'lucide-react';
 import type { FaultStatus } from './lib/types';
 import { DataProvider, useData } from './context/DataContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { BottomNav, type PageId } from './components/BottomNav';
 import { BackupReminderBanner } from './components/BackupReminderBanner';
 import {
@@ -29,8 +30,9 @@ import { VisitsPage } from './pages/VisitsPage';
 import { NotebookPage } from './pages/NotebookPage';
 import { ScanPage } from './pages/ScanPage';
 import { MapPage } from './pages/MapPage';
+import { AppearancePage } from './pages/AppearancePage';
 
-type AppPage = PageId | 'visits' | 'notebook' | 'scan' | 'map';
+type AppPage = PageId | 'visits' | 'notebook' | 'scan' | 'map' | 'appearance';
 
 function AppContent() {
   const { loading, customers, faults, visits, neighborhoods, faultTypes, areas, pbos, scanSheets } =
@@ -146,6 +148,12 @@ function AppContent() {
     setReturnPage(from);
     setMapTarget({ pboId, nonce: nextNonce() });
     setPage('map');
+    window.scrollTo({ top: 0 });
+  };
+
+  const openAppearance = (from: PageId = 'backup') => {
+    setReturnPage(from);
+    setPage('appearance');
     window.scrollTo({ top: 0 });
   };
 
@@ -274,7 +282,7 @@ function AppContent() {
   };
 
   const activeNavTab: PageId =
-    page === 'visits' || page === 'notebook' || page === 'scan' || page === 'map'
+    page === 'visits' || page === 'notebook' || page === 'scan' || page === 'map' || page === 'appearance'
       ? returnPage
       : page;
 
@@ -309,6 +317,7 @@ function AppContent() {
           <DashboardPage
             onNavigate={navigate}
             onCreateFault={() => openFaults({ openCreate: true })}
+            onOpenAppearance={() => openAppearance('dashboard')}
           />
         )}
         {page === 'faults' && (
@@ -352,6 +361,7 @@ function AppContent() {
             onOpenAreas={() => navigate('areas')}
             onOpenSearch={() => navigate('search')}
             onOpenScan={() => openScan(null, 'backup')}
+            onOpenAppearance={() => openAppearance('backup')}
           />
         )}
         {page === 'visits' && (
@@ -382,6 +392,7 @@ function AppContent() {
             onBack={goBackFromSubPage}
           />
         )}
+        {page === 'appearance' && <AppearancePage onBack={goBackFromSubPage} />}
       </div>
       {page !== 'map' && (
         <BottomNav active={activeNavTab} onChange={navigate} backupReminderDue={isBackupDue} />
@@ -393,9 +404,11 @@ function AppContent() {
 export default function App() {
   return (
     <LanguageProvider>
-      <DataProvider>
-        <AppContent />
-      </DataProvider>
+      <ThemeProvider>
+        <DataProvider>
+          <AppContent />
+        </DataProvider>
+      </ThemeProvider>
     </LanguageProvider>
   );
 }

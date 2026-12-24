@@ -2054,7 +2054,7 @@ export function ScanPage({
                           aria-label={tr(`تحديد السجل ${idx + 1}`, `Sélectionner fiche ${idx + 1}`)}
                           className={`w-5 h-5 rounded-md border flex items-center justify-center transition-colors ${
                             isSelected
-                              ? 'bg-cyan-500 border-cyan-400 text-navy-900'
+                              ? 'bg-cyan-500 border-cyan-400 navio-on-accent'
                               : 'bg-navy-900 border-navy-500 text-transparent'
                           }`}
                         >

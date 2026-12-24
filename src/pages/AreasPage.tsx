@@ -663,7 +663,7 @@ function AreaDetailPage({
                       <span
                         className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
                           isSelected
-                            ? 'bg-cyan-500 border-cyan-400 text-navy-900'
+                            ? 'bg-cyan-500 border-cyan-400 navio-on-accent'
                             : 'bg-navy-800 border-navy-500 text-transparent'
                         }`}
                       >
@@ -1765,7 +1765,7 @@ export function AreasPage({
                         <span
                           className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
                             isAreaSelected
-                              ? 'bg-cyan-500 border-cyan-400 text-navy-900'
+                              ? 'bg-cyan-500 border-cyan-400 navio-on-accent'
                               : 'bg-navy-900 border-navy-500 text-transparent'
                           }`}
                         >
@@ -1892,7 +1892,7 @@ export function AreasPage({
                                     <span
                                       className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
                                         isPboSelected
-                                          ? 'bg-cyan-500 border-cyan-400 text-navy-900'
+                                          ? 'bg-cyan-500 border-cyan-400 navio-on-accent'
                                           : 'bg-navy-800 border-navy-500 text-transparent'
                                       }`}
                                     >

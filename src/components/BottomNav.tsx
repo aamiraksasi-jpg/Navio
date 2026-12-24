@@ -23,7 +23,7 @@ export function BottomNav({ active, onChange, backupReminderDue = false }: Botto
   const { lang, tr } = useLanguage();
 
   return (
-    <nav className="fixed bottom-0 inset-x-0 z-40 bg-navy-850/95 backdrop-blur-lg border-t border-navy-600/60 pb-[env(safe-area-inset-bottom)]">
+    <nav className="navio-bottom-nav fixed bottom-0 inset-x-0 z-40 bg-navy-850/95 backdrop-blur-lg border-t border-navy-600/60 pb-[env(safe-area-inset-bottom)]">
       <div className="flex items-stretch">
         {NAV_ITEMS.map(({ id, labelAr, labelFr, icon: Icon }) => {
           const isActive = active === id;
@@ -37,7 +37,7 @@ export function BottomNav({ active, onChange, backupReminderDue = false }: Botto
               }`}
             >
               {isActive && (
-                <span className="absolute top-0 h-[3px] w-8 rounded-full bg-cyan-400 shadow-glow" />
+                <span className="navio-bottom-nav-indicator absolute top-0 h-[3px] w-8 rounded-full bg-cyan-400 shadow-glow" />
               )}
               <span className="relative inline-flex items-center justify-center">
                 <Icon

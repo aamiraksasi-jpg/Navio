@@ -82,7 +82,7 @@ export function BackupReminderBanner({
               type="button"
               disabled={busy}
               onClick={() => void handleExport()}
-              className="min-h-[36px] px-3 rounded-xl bg-amber-400 text-navy-950 font-bold text-xs inline-flex items-center gap-1.5 hover:bg-amber-300 transition-colors disabled:opacity-60"
+              className="min-h-[36px] px-3 rounded-xl bg-amber-400 text-[#070d1a] font-bold text-xs inline-flex items-center gap-1.5 hover:bg-amber-300 transition-colors disabled:opacity-60"
             >
               {busy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
               <span>

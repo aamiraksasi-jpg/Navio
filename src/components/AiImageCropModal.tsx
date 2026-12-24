@@ -301,7 +301,7 @@ export function AiImageCropModal({
           <button
             type="button"
             onClick={() => setCrop(FULL_CROP_RECT)}
-            className="min-h-[44px] px-3 rounded-xl bg-navy-800 border border-navy-600/70 text-xs font-bold text-gray-300 hover:text-white"
+            className="min-h-[44px] px-3 rounded-xl bg-navy-800 border border-navy-600/70 text-xs font-bold text-gray-300 hover:text-gray-100"
           >
             {tr('إعادة ضبط القص', 'Réinitialiser')}
           </button>

@@ -1457,11 +1457,11 @@ export function StatsPage({
                 >
                   <p className="text-xs font-semibold leading-relaxed">{pdfFeedback.message}</p>
                   {pdfFeedback.exportResult && (
-                    <div className="text-[11px] text-slate-300 space-y-0.5 tabular-nums" dir="ltr">
-                      <p className="font-bold text-white truncate">
+                    <div className="text-[11px] text-gray-300 space-y-0.5 tabular-nums" dir="ltr">
+                      <p className="font-bold text-gray-100 truncate">
                         {pdfFeedback.exportResult.fileName}
                       </p>
-                      <p className="text-slate-400">
+                      <p className="text-gray-400">
                         {pdfFeedback.exportResult.location} ·{' '}
                         {(pdfFeedback.exportResult.bytesWritten / 1024).toFixed(1)} KB
                       </p>

@@ -350,7 +350,7 @@ export function CompleteFaultModal({
             type="button"
             disabled={busy}
             onClick={handleConfirm}
-            className="btn-primary flex-1 !bg-emerald-500 hover:!bg-emerald-400 !text-navy-950 font-extrabold"
+            className="btn-primary flex-1 !bg-emerald-500 hover:!bg-emerald-400 !text-[#070d1a] font-extrabold"
           >
             <CheckCircle2 size={16} />
             {busy ? t.common.saving : tr('تأكيد تمت إعادة الخدمة', 'Confirmer : Rétabli')}

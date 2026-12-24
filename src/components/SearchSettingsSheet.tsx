@@ -166,7 +166,7 @@ export function SearchSettingsSheet({ open, options, onApply, onClose }: SearchS
                     <span className="text-sm font-bold">{getFieldLabel(key, lang)}</span>
                     <span
                       className={`w-5 h-5 rounded-md border flex items-center justify-center transition-colors ${
-                        active ? 'bg-cyan-500 border-cyan-400 text-navy-950' : 'border-navy-600 bg-navy-800'
+                        active ? 'bg-cyan-500 border-cyan-400 navio-on-accent' : 'border-navy-600 bg-navy-800'
                       }`}
                     >
                       {active && <Check size={13} strokeWidth={3} />}

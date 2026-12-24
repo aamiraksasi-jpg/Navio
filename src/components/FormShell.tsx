@@ -70,7 +70,7 @@ export function FormShell({ title, onClose, children, actions }: FormShellProps)
 export function CloseButton({ onClick }: { onClick: () => void }) {
   const { t } = useLanguage();
   return (
-    <button onClick={onClick} className="p-2.5 rounded-xl text-gray-400 hover:text-white hover:bg-navy-700 transition-colors" aria-label={t.common.close}>
+    <button onClick={onClick} className="p-2.5 rounded-xl text-gray-400 hover:text-gray-100 hover:bg-navy-700 transition-colors" aria-label={t.common.close}>
       <X size={20} />
     </button>
   );

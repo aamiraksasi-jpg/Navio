@@ -965,7 +965,7 @@ export function NavioAiScanSection({
                         }
                         className={`w-6 h-6 rounded-md border flex items-center justify-center transition-colors ${
                           isSelected
-                            ? 'bg-cyan-500 border-cyan-400 text-navy-950'
+                            ? 'bg-cyan-500 border-cyan-400 navio-on-accent'
                             : 'bg-navy-900 border-navy-500 text-transparent'
                         }`}
                         aria-label={tr(`تحديد سجل ${idx + 1}`, `Sélectionner fiche ${idx + 1}`)}

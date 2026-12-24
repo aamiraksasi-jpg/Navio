@@ -1189,7 +1189,7 @@ export function MapPage({ initialFocusPboId, targetNonce, onBack }: MapPageProps
             type="button"
             onClick={() => setDropCoords({ lat: userPos?.lat ?? viewport.lat, lng: userPos?.lng ?? viewport.lng })}
             aria-label={tr('إضافة هنا', 'Ajouter ici')}
-            className="h-10 px-3 rounded-xl bg-cyan-500 border border-cyan-300/70 text-navy-950 font-extrabold text-xs inline-flex items-center justify-center gap-1 shadow-lg"
+            className="h-10 px-3 rounded-xl bg-cyan-500 border border-cyan-300/70 navio-on-accent font-extrabold text-xs inline-flex items-center justify-center gap-1 shadow-lg"
           >
             <MapPin size={15} />
             <span>{tr('هنا', 'Ici')}</span>

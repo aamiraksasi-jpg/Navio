@@ -2,33 +2,559 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  /* Classic NAVIO defaults (exact original palette) */
+  --navio-navy-950: 7 13 26;
+  --navio-navy-900: 10 17 33;
+  --navio-navy-850: 13 23 41;
+  --navio-navy-800: 17 29 51;
+  --navio-navy-750: 21 36 62;
+  --navio-navy-700: 26 44 74;
+  --navio-navy-600: 36 64 95;
+  --navio-navy-500: 50 82 119;
+
+  --navio-text-100: 243 244 246;
+  --navio-text-200: 229 231 235;
+  --navio-text-300: 209 213 219;
+  --navio-text-400: 156 163 175;
+  --navio-text-500: 107 114 128;
+  --navio-text-600: 75 85 99;
+  --navio-text-700: 55 65 81;
+
+  --navio-accent-50: 236 254 255;
+  --navio-accent-100: 207 250 254;
+  --navio-accent-200: 165 243 252;
+  --navio-accent-300: 103 232 249;
+  --navio-accent-400: 34 211 238;
+  --navio-accent-500: 6 182 212;
+  --navio-accent-600: 8 145 178;
+  --navio-accent-700: 14 116 144;
+  --navio-accent-glow: 34 211 238;
+
+  --navio-primary: #06b6d4;
+  --navio-secondary: #168fe5;
+  --navio-bg: #0a1121;
+  --navio-card: #111d33;
+  --navio-text: #f3f4f6;
+  --navio-border: #24405f;
+  --navio-icon: #22d3ee;
+
+  --navio-btn-bg: #06b6d4;
+  --navio-btn-hover: #22d3ee;
+  --navio-btn-active: #0891b2;
+  --navio-btn-text: #070d1a;
+  --navio-on-accent: #070d1a;
+
+  --navio-shadow-card: 0 2px 12px rgba(0, 0, 0, 0.35);
+  --navio-shadow-glow: 0 0 16px rgba(34, 211, 238, 0.25);
+
+  --navio-radius-card: 1rem;
+  --navio-radius-input: 0.75rem;
+  --navio-radius-btn: 0.75rem;
+
+  --navio-density-card-pad: 1rem;
+  --navio-density-control-py: 0.625rem;
+  --navio-density-control-px: 0.875rem;
+
+  --navio-color-scheme: dark;
+}
+
 html {
   -webkit-tap-highlight-color: transparent;
+  color-scheme: var(--navio-color-scheme, dark);
+}
+
+html[data-navio-font-scale='small'] {
+  font-size: 14.5px;
+}
+html[data-navio-font-scale='medium'] {
+  font-size: 16px;
+}
+html[data-navio-font-scale='large'] {
+  font-size: 17.5px;
+}
+
+/* Keep PDF preview strictly isolated from UI font scaling */
+[data-pdf-preview] {
+  font-size: 16px;
 }
 
 body {
   @apply bg-navy-900 text-gray-100 font-sans antialiased;
   overscroll-behavior-y: none;
+  transition: background-color 180ms ease, color 180ms ease;
 }
 
 @layer components {
   .card {
-    @apply bg-navy-800 border border-navy-600/60 rounded-2xl shadow-card;
+    @apply bg-navy-800 border border-navy-600/60 shadow-card;
+    border-radius: var(--navio-radius-card, 1rem);
   }
   .input {
-    @apply w-full bg-navy-900/80 border border-navy-600 rounded-xl px-3.5 py-2.5 text-sm text-gray-100 placeholder:text-gray-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/40 transition-colors;
+    @apply w-full bg-navy-900/80 border border-navy-600 text-sm text-gray-100 placeholder:text-gray-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/40 transition-colors;
+    border-radius: var(--navio-radius-input, 0.75rem);
+    padding: var(--navio-density-control-py, 0.625rem) var(--navio-density-control-px, 0.875rem);
   }
   .label {
     @apply block text-xs font-semibold text-gray-400 mb-1.5;
   }
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 bg-cyan-500 hover:bg-cyan-400 active:bg-cyan-600 text-navy-950 font-bold text-sm rounded-xl px-4 py-2.5 transition-colors disabled:opacity-50 disabled:pointer-events-none;
+    @apply inline-flex items-center justify-center gap-2 font-bold text-sm transition-colors disabled:opacity-50 disabled:pointer-events-none;
+    background-color: var(--navio-btn-bg, #06b6d4);
+    color: var(--navio-btn-text, #070d1a);
+    border-radius: var(--navio-radius-btn, 0.75rem);
+    padding: var(--navio-density-control-py, 0.625rem) 1rem;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background-color: var(--navio-btn-hover, #22d3ee);
+  }
+  .btn-primary:active:not(:disabled) {
+    background-color: var(--navio-btn-active, #0891b2);
   }
   .btn-ghost {
-    @apply inline-flex items-center justify-center gap-2 bg-navy-700/60 hover:bg-navy-600 text-gray-200 font-semibold text-sm rounded-xl px-4 py-2.5 transition-colors disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 bg-navy-700/70 hover:bg-navy-600/60 text-gray-200 font-semibold text-sm transition-colors disabled:opacity-50;
+    border-radius: var(--navio-radius-btn, 0.75rem);
+    padding: var(--navio-density-control-py, 0.625rem) 1rem;
   }
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-2 bg-red-500/15 hover:bg-red-500/25 text-red-400 font-semibold text-sm rounded-xl px-4 py-2.5 border border-red-500/30 transition-colors;
+    @apply inline-flex items-center justify-center gap-2 bg-red-500/15 hover:bg-red-500/25 text-red-400 font-semibold text-sm border border-red-500/30 transition-colors;
+    border-radius: var(--navio-radius-btn, 0.75rem);
+    padding: var(--navio-density-control-py, 0.625rem) 1rem;
+  }
+  .navio-on-accent {
+    color: var(--navio-on-accent, #070d1a);
+  }
+  .navio-icon {
+    color: var(--navio-icon, #22d3ee);
+  }
+}
+
+/* Radius preference propagation to rounded-2xl / rounded-xl cards and controls */
+html[data-navio-radius='simple'] .card:not([data-pdf-preview]):not([data-pdf-preview] *) {
+  border-radius: 0.375rem;
+}
+html[data-navio-radius='medium'] .card:not([data-pdf-preview]):not([data-pdf-preview] *) {
+  border-radius: 0.625rem;
+}
+
+/* Compact density comfort adjustment across cards */
+html[data-navio-density='compact'] .card.p-4:not([data-pdf-preview]):not([data-pdf-preview] *) {
+  padding: 0.75rem;
+}
+html[data-navio-density='compact'] .card.p-3\.5:not([data-pdf-preview]):not([data-pdf-preview] *) {
+  padding: 0.625rem;
+}
+
+/* Header & neutral UI icon tint hook for custom icon color */
+html[data-navio-theme]:not([data-navio-theme='classic']) .navio-theme-icon {
+  color: var(--navio-icon);
+}
+
+/*
+ * Light polarity semantic readability tuning (Modern / Professional / light custom themes).
+ * Ensures status badges and alerts stay crisp >= 4.5:1 on light cards without touching PDF previews.
+ */
+html[data-navio-polarity='light'] :is(.text-emerald-200, .text-emerald-300, .text-emerald-400):not([data-pdf-preview] *) {
+  color: #047857;
+}
+html[data-navio-polarity='light'] :is(.text-amber-200, .text-amber-300, .text-amber-400):not([data-pdf-preview] *) {
+  color: #b45309;
+}
+html[data-navio-polarity='light'] :is(.text-orange-200, .text-orange-300, .text-orange-400):not([data-pdf-preview] *) {
+  color: #c2410c;
+}
+html[data-navio-polarity='light'] :is(.text-red-200, .text-red-300, .text-red-400):not([data-pdf-preview] *) {
+  color: #b91c1c;
+}
+html[data-navio-polarity='light'] :is(.text-rose-200, .text-rose-300, .text-rose-400):not([data-pdf-preview] *) {
+  color: #be123c;
+}
+html[data-navio-polarity='light'] :is(.text-sky-200, .text-sky-300, .text-sky-400):not([data-pdf-preview] *) {
+  color: #0369a1;
+}
+html[data-navio-polarity='light'] :is(.text-purple-200, .text-purple-300, .text-purple-400):not([data-pdf-preview] *) {
+  color: #6d28d9;
+}
+html[data-navio-polarity='light'] :is(.text-slate-200, .text-slate-300, .text-slate-400):not([data-pdf-preview] *) {
+  color: #475569;
+}
+html[data-navio-polarity='light'] .shadow-2xl:not([data-pdf-preview] *) {
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.16);
+}
+html[data-navio-polarity='light'] .bg-black\/75,
+html[data-navio-polarity='light'] .bg-black\/70,
+html[data-navio-polarity='light'] .bg-black\/60 {
+  background-color: rgba(15, 23, 42, 0.45);
+}
+
+/*
+ * Reusable Liquid Glass Component System (Phase 3)
+ * Activated selectively via class or automatically under html[data-navio-theme='liquid-glass'].
+ */
+@layer components {
+  .glass-card,
+  .glass-stat {
+    background-color: var(--glass-surface, rgba(255, 255, 255, 0.6));
+    border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.85));
+    border-radius: var(--glass-radius, 20px);
+    box-shadow: var(--glass-shadow, 0 8px 30px rgba(24, 59, 50, 0.09)),
+      inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    -webkit-backdrop-filter: blur(var(--glass-blur-soft, 12px)) saturate(135%);
+    backdrop-filter: blur(var(--glass-blur-soft, 12px)) saturate(135%);
+  }
+  .glass-button {
+    background-color: var(--glass-surface-strong, rgba(255, 255, 255, 0.85));
+    border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.85));
+    border-radius: var(--navio-radius-btn, 0.9rem);
+    box-shadow: 0 4px 16px rgba(24, 59, 50, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    color: var(--navio-text, #183b32);
+    transition: transform 150ms ease, background-color 150ms ease, border-color 150ms ease;
+  }
+  .glass-nav {
+    background-color: var(--glass-surface-strong, rgba(255, 255, 255, 0.85));
+    border-top: 1px solid var(--glass-border, rgba(255, 255, 255, 0.85));
+    box-shadow: 0 -6px 28px rgba(24, 59, 50, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    -webkit-backdrop-filter: blur(var(--glass-blur, 22px)) saturate(150%);
+    backdrop-filter: blur(var(--glass-blur, 22px)) saturate(150%);
+  }
+  .glass-input,
+  .glass-search {
+    background-color: rgba(255, 255, 255, 0.72);
+    border: 1px solid var(--navio-divider, #dce9e2);
+    border-radius: var(--navio-radius-input, 0.9rem);
+    box-shadow: inset 0 1px 2px rgba(24, 59, 50, 0.04);
+    color: var(--navio-text, #183b32);
+  }
+  .glass-modal,
+  .glass-dropdown,
+  .glass-notification {
+    background-color: var(--glass-surface-strong, rgba(255, 255, 255, 0.85));
+    border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.85));
+    border-radius: var(--glass-radius, 20px);
+    box-shadow: var(--glass-shadow, 0 8px 30px rgba(24, 59, 50, 0.09)),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    -webkit-backdrop-filter: blur(var(--glass-blur, 22px)) saturate(150%);
+    backdrop-filter: blur(var(--glass-blur, 22px)) saturate(150%);
+  }
+  .glass-table {
+    background-color: var(--glass-surface, rgba(255, 255, 255, 0.6));
+    border: 1px solid var(--navio-divider, #dce9e2);
+    border-radius: var(--navio-radius-card, 20px);
+    overflow: hidden;
+  }
+  .glass-fab {
+    background-color: var(--navio-btn-bg, #00b878);
+    color: var(--navio-btn-text, #070d1a);
+    border: 1px solid rgba(255, 255, 255, 0.6);
+    box-shadow: 0 10px 26px rgba(0, 184, 120, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  }
+}
+
+/*
+ * NAVIO Liquid Glass Light Theme (strictly scoped — Classic & other themes remain 100% unchanged)
+ */
+html[data-navio-theme='liquid-glass'] body {
+  background-color: var(--navio-bg, #edf4f1);
+  background-image:
+    radial-gradient(120% 70% at 88% 0%, rgba(217, 247, 232, 0.95) 0%, rgba(237, 244, 241, 0) 58%),
+    radial-gradient(90% 60% at 8% 18%, rgba(0, 229, 168, 0.14) 0%, rgba(237, 244, 241, 0) 55%),
+    radial-gradient(85% 60% at 80% 92%, rgba(57, 255, 20, 0.06) 0%, rgba(237, 244, 241, 0) 52%),
+    linear-gradient(180deg, #f7faf9 0%, #edf4f1 48%, #e4f1ea 100%);
+  min-height: 100vh;
+}
+
+/* Keep main container transparent so the soft mint glass backdrop shines through */
+html[data-navio-theme='liquid-glass'] #root > div {
+  background-color: transparent;
+}
+
+/* Frosted glass cards & surfaces */
+html[data-navio-theme='liquid-glass'] .card:not([data-pdf-preview]):not([data-pdf-preview] *) {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0.56) 100%
+  );
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.85));
+  box-shadow: var(--glass-shadow, 0 8px 30px rgba(24, 59, 50, 0.09)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  -webkit-backdrop-filter: blur(var(--glass-blur-soft, 12px)) saturate(135%);
+  backdrop-filter: blur(var(--glass-blur-soft, 12px)) saturate(135%);
+}
+
+html[data-navio-theme='liquid-glass'] .card:hover:not([data-pdf-preview]):not([data-pdf-preview] *) {
+  border-color: rgba(0, 184, 120, 0.32);
+}
+
+/* Glass inputs & search bars */
+html[data-navio-theme='liquid-glass'] .input:not([data-pdf-preview] *) {
+  background-color: rgba(255, 255, 255, 0.74);
+  border-color: var(--navio-divider, #dce9e2);
+  box-shadow: inset 0 1px 2px rgba(24, 59, 50, 0.04);
+  color: #183b32;
+}
+html[data-navio-theme='liquid-glass'] .input:focus:not([data-pdf-preview] *) {
+  background-color: rgba(255, 255, 255, 0.92);
+  border-color: #00b878;
+  box-shadow: 0 0 0 3px rgba(0, 184, 120, 0.14);
+}
+
+/* Primary & Ghost buttons */
+html[data-navio-theme='liquid-glass'] .btn-primary:not([data-pdf-preview] *) {
+  background: linear-gradient(180deg, #00c482 0%, #00b878 100%);
+  box-shadow: 0 6px 20px rgba(0, 184, 120, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.38);
+}
+html[data-navio-theme='liquid-glass'] .btn-primary:hover:not(:disabled):not([data-pdf-preview] *) {
+  background: linear-gradient(180deg, #00d18b 0%, #00a96e 100%);
+}
+html[data-navio-theme='liquid-glass'] .btn-ghost:not([data-pdf-preview] *) {
+  background-color: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(220, 233, 226, 0.95);
+  color: #183b32;
+  box-shadow: 0 2px 10px rgba(24, 59, 50, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+html[data-navio-theme='liquid-glass'] .btn-ghost:hover:not(:disabled):not([data-pdf-preview] *) {
+  background-color: rgba(255, 255, 255, 0.88);
+  border-color: rgba(0, 184, 120, 0.35);
+}
+
+/* Strong frosted glass on Bottom Navigation with selective #39FF14 active indicator */
+html[data-navio-theme='liquid-glass'] .navio-bottom-nav {
+  background: rgba(255, 255, 255, 0.78);
+  border-top: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 -8px 30px rgba(24, 59, 50, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 22px)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur, 22px)) saturate(150%);
+}
+html[data-navio-theme='liquid-glass'] .navio-bottom-nav-indicator {
+  background-color: var(--navio-neon-accent, #39ff14);
+  box-shadow: 0 0 10px rgba(57, 255, 20, 0.65);
+}
+
+/* Strong frosted glass on modal dialogs & bottom sheets */
+html[data-navio-theme='liquid-glass'] [role='dialog'] > .relative:not([data-pdf-preview]):not([data-pdf-preview] *) {
+  background-color: var(--glass-surface-strong, rgba(255, 255, 255, 0.88));
+  border-color: var(--glass-border, rgba(255, 255, 255, 0.92));
+  box-shadow: 0 18px 48px rgba(24, 59, 50, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 22px)) saturate(150%);
+  backdrop-filter: blur(var(--glass-blur, 22px)) saturate(150%);
+}
+
+/* Crisp glass tables (excluding white-paper PDF preview) */
+html[data-navio-theme='liquid-glass'] table:not([data-pdf-preview] *) {
+  background-color: rgba(255, 255, 255, 0.54);
+  border-color: var(--navio-divider, #dce9e2);
+}
+html[data-navio-theme='liquid-glass'] thead:not([data-pdf-preview] *) {
+  background-color: rgba(217, 247, 232, 0.52);
+}
+html[data-navio-theme='liquid-glass'] tbody tr:not([data-pdf-preview] *) {
+  border-color: rgba(220, 233, 226, 0.8);
+}
+
+/* Crisp contrast for NAVIO's dark-theme cyan utility classes on frosted light glass */
+html[data-navio-theme='liquid-glass'] .text-cyan-400:not([data-pdf-preview] *) {
+  color: #008a5a;
+}
+html[data-navio-theme='liquid-glass'] .text-cyan-300:not([data-pdf-preview] *) {
+  color: #00754d;
+}
+html[data-navio-theme='liquid-glass'] .text-cyan-200:not([data-pdf-preview] *) {
+  color: #0f5c41;
+}
+
+/* Selective neon lime (#39FF14) reflection dot/border highlight on active switch tracks */
+html[data-navio-theme='liquid-glass'] button[role='switch'][aria-checked='true'] {
+  background-color: #00b878;
+  box-shadow: 0 0 0 1px rgba(57, 255, 20, 0.45), 0 2px 10px rgba(0, 184, 120, 0.28);
+}
+
+/* Ensure PDF preview stays strictly opaque white paper */
+html[data-navio-theme='liquid-glass'] [data-pdf-preview] {
+  background: #ffffff;
+  color: #0f172a;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Fallback when Android WebView does not support backdrop-filter */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-navio-theme='liquid-glass'] .card:not([data-pdf-preview]):not([data-pdf-preview] *),
+  html[data-navio-theme='liquid-glass'] .glass-card,
+  html[data-navio-theme='liquid-glass'] .glass-stat {
+    background: rgba(255, 255, 255, 0.94);
+  }
+  html[data-navio-theme='liquid-glass'] .navio-bottom-nav,
+  html[data-navio-theme='liquid-glass'] .glass-nav,
+  html[data-navio-theme='liquid-glass'] .glass-modal,
+  html[data-navio-theme='liquid-glass'] [role='dialog'] > .relative:not([data-pdf-preview]):not([data-pdf-preview] *) {
+    background: rgba(247, 250, 249, 0.97);
+  }
+}
+
+/*
+ * NAVIO Sage Soft Theme — Modern tactile elevated white & sage/mint dashboard aesthetic
+ * Strictly scoped so Classic, Liquid Glass, and all other themes remain 100% unchanged.
+ */
+@layer components {
+  .sage-surface {
+    background: linear-gradient(145deg, #98bda9 0%, #87af9b 100%);
+    color: #ffffff;
+    box-shadow: 0 14px 30px rgba(65, 110, 88, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+  }
+  .sage-mint-surface {
+    background: linear-gradient(155deg, #d7faea 0%, #c1f3dc 100%);
+    color: #132b24;
+    box-shadow: 0 14px 30px rgba(17, 110, 78, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.72);
+  }
+}
+
+html[data-navio-theme='sage-soft'] body {
+  background-color: var(--navio-bg, #f2f6f5);
+  background-image:
+    radial-gradient(95% 60% at 88% 0%, rgba(204, 247, 228, 0.42) 0%, rgba(242, 246, 245, 0) 56%),
+    radial-gradient(80% 55% at 10% 95%, rgba(135, 175, 155, 0.18) 0%, rgba(242, 246, 245, 0) 58%),
+    linear-gradient(180deg, #f8faf9 0%, #f2f6f5 52%, #ebf2ef 100%);
+  min-height: 100vh;
+}
+
+html[data-navio-theme='sage-soft'] #root > div {
+  background-color: transparent;
+}
+
+/* Tactile floating crisp-white cards with diffused ambient shadow */
+html[data-navio-theme='sage-soft'] .card:not([data-pdf-preview]):not([data-pdf-preview] *) {
+  background: linear-gradient(180deg, #ffffff 0%, #fcfdfd 100%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: var(--sage-shadow, 0 14px 32px rgba(17, 58, 46, 0.09), 0 4px 10px rgba(17, 58, 46, 0.04)),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+  transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+}
+
+html[data-navio-theme='sage-soft'] .card:hover:not([data-pdf-preview]):not([data-pdf-preview] *) {
+  box-shadow: 0 18px 38px rgba(17, 58, 46, 0.12), 0 6px 14px rgba(17, 58, 46, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+  border-color: rgba(135, 175, 155, 0.35);
+}
+
+/* Subtle recessed tactile inputs & search bars */
+html[data-navio-theme='sage-soft'] .input:not([data-pdf-preview] *) {
+  background-color: #f4f8f6;
+  border: 1px solid #e1ece7;
+  box-shadow: var(--sage-shadow-inset, inset 0 2px 5px rgba(17, 58, 46, 0.07));
+  color: #132b24;
+}
+html[data-navio-theme='sage-soft'] .input:focus:not([data-pdf-preview] *) {
+  background-color: #ffffff;
+  border-color: #006e4e;
+  box-shadow: 0 0 0 3px rgba(0, 110, 78, 0.14), 0 4px 12px rgba(17, 58, 46, 0.06);
+}
+
+/* Pill-shaped deep forest emerald primary buttons */
+html[data-navio-theme='sage-soft'] .btn-primary:not([data-pdf-preview] *) {
+  background: linear-gradient(180deg, #007d59 0%, #006346 100%);
+  color: #ffffff;
+  box-shadow: 0 10px 22px rgba(0, 110, 78, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+html[data-navio-theme='sage-soft'] .btn-primary:hover:not(:disabled):not([data-pdf-preview] *) {
+  background: linear-gradient(180deg, #008b63 0%, #006e4e 100%);
+  box-shadow: 0 12px 26px rgba(0, 110, 78, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+/* Tactile raised white secondary pill buttons */
+html[data-navio-theme='sage-soft'] .btn-ghost:not([data-pdf-preview] *) {
+  background: linear-gradient(180deg, #ffffff 0%, #f5f9f7 100%);
+  border: 1px solid #e1ece7;
+  color: #132b24;
+  box-shadow: 0 6px 16px rgba(17, 58, 46, 0.07), inset 0 1px 0 rgba(255, 255, 255, 1);
+}
+html[data-navio-theme='sage-soft'] .btn-ghost:hover:not(:disabled):not([data-pdf-preview] *) {
+  background: #ffffff;
+  border-color: rgba(0, 110, 78, 0.32);
+  color: #006e4e;
+}
+
+/* Tactile signature pill switches matching the reference design */
+html[data-navio-theme='sage-soft'] button[role='switch'] {
+  box-shadow: inset 0 2px 5px rgba(17, 58, 46, 0.14), inset 0 -1px 0 rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(209, 224, 217, 0.7);
+}
+html[data-navio-theme='sage-soft'] button[role='switch'][aria-checked='false'] {
+  background-color: #e4ece8;
+}
+html[data-navio-theme='sage-soft'] button[role='switch'][aria-checked='true'] {
+  background: linear-gradient(180deg, #007d59 0%, #005d42 100%);
+  border-color: rgba(0, 93, 66, 0.6);
+  box-shadow: 0 6px 14px rgba(0, 110, 78, 0.28), inset 0 1px 2px rgba(0, 45, 32, 0.3);
+}
+html[data-navio-theme='sage-soft'] button[role='switch'] > span {
+  box-shadow: 0 3px 8px rgba(17, 58, 46, 0.22), inset 0 1px 0 #ffffff;
+}
+
+/* Crisp floating bottom navigation bar */
+html[data-navio-theme='sage-soft'] .navio-bottom-nav {
+  background: rgba(255, 255, 255, 0.96);
+  border-top: 1px solid #e4eee9;
+  box-shadow: 0 -10px 30px rgba(17, 58, 46, 0.08);
+}
+html[data-navio-theme='sage-soft'] .navio-bottom-nav-indicator {
+  background: linear-gradient(90deg, #006e4e 0%, #009c70 100%);
+  box-shadow: 0 2px 8px rgba(0, 110, 78, 0.45);
+}
+
+/* Elevated modals & bottom sheets */
+html[data-navio-theme='sage-soft'] [role='dialog'] > .relative:not([data-pdf-preview]):not([data-pdf-preview] *) {
+  background: #ffffff;
+  border: 1px solid #e4eee9;
+  box-shadow: 0 24px 56px rgba(17, 58, 46, 0.16), 0 6px 16px rgba(17, 58, 46, 0.06);
+}
+
+/* Crisp soft tables */
+html[data-navio-theme='sage-soft'] table:not([data-pdf-preview] *) {
+  background-color: #ffffff;
+  border-color: #e2ece7;
+}
+html[data-navio-theme='sage-soft'] thead:not([data-pdf-preview] *) {
+  background: linear-gradient(180deg, #eaf5f0 0%, #e2f1ea 100%);
+}
+html[data-navio-theme='sage-soft'] tbody tr:not([data-pdf-preview] *) {
+  border-color: #e6efeb;
+}
+
+/* High-contrast emerald pine overrides for dark-theme cyan utility classes */
+html[data-navio-theme='sage-soft'] .text-cyan-400:not([data-pdf-preview] *) {
+  color: #006e4e;
+}
+html[data-navio-theme='sage-soft'] .text-cyan-300:not([data-pdf-preview] *) {
+  color: #005b40;
+}
+html[data-navio-theme='sage-soft'] .text-cyan-200:not([data-pdf-preview] *) {
+  color: #0d4a36;
+}
+
+/* Keep PDF preview strictly isolated as flat white paper */
+html[data-navio-theme='sage-soft'] [data-pdf-preview] {
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: none;
+}
+
+/* Respect reduced motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up,
+  .animate-scale-in {
+    animation: none !important;
+  }
+  body,
+  .card,
+  .btn-primary,
+  .btn-ghost,
+  .btn-danger,
+  .input,
+  .glass-button {
+    transition: none !important;
   }
 }
 
@@ -37,15 +563,16 @@ body {
   height: 5px;
 }
 ::-webkit-scrollbar-thumb {
-  background: theme('colors.navy.600');
+  background: rgb(var(--navio-navy-600, 36 64 95));
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 
-input[type='date'], input[type='time'] {
-  color-scheme: dark;
+input[type='date'],
+input[type='time'] {
+  color-scheme: var(--navio-color-scheme, dark);
 }
 
 .modal-sheet {
@@ -54,16 +581,28 @@ input[type='date'], input[type='time'] {
 }
 
 @keyframes fadeUp {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 .animate-fade-up {
   animation: fadeUp 0.25s ease-out both;
 }
 
 @keyframes scaleIn {
-  from { opacity: 0; transform: scale(0.96); }
-  to { opacity: 1; transform: scale(1); }
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 .animate-scale-in {
   animation: scaleIn 0.18s ease-out both;
@@ -74,87 +613,87 @@ input[type='date'], input[type='time'] {
  * ensure crisp Latin font metrics + equivalent visual font size across UI,
  * and render French sentences/punctuation/numbers cleanly without layout flipping.
  */
-html[lang="fr"] body {
+html[lang='fr'] body {
   font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Cairo', sans-serif;
   text-align: right;
 }
 
-html[lang="fr"] .text-start {
+html[lang='fr'] .text-start {
   text-align: right;
 }
 
-html[lang="fr"]
+html[lang='fr']
   :is(p, h1, h2, h3, h4, label, span, a, li, td, th, option, input, textarea, select, button):not(
     [dir='ltr']
   ):not([dir='ltr'] *):not([data-pdf-preview]):not([data-pdf-preview] *) {
   unicode-bidi: plaintext;
 }
 
-html[lang="fr"] .label {
+html[lang='fr'] .label {
   font-size: 0.8125rem;
   line-height: 1.4;
 }
 
-html[lang="fr"] .input,
-html[lang="fr"] .btn-primary,
-html[lang="fr"] .btn-ghost,
-html[lang="fr"] .btn-danger {
+html[lang='fr'] .input,
+html[lang='fr'] .btn-primary,
+html[lang='fr'] .btn-ghost,
+html[lang='fr'] .btn-danger {
   font-size: 0.9375rem;
   line-height: 1.45;
 }
 
-html[lang="fr"] .text-\[9px\]:not([data-pdf-preview] *) {
+html[lang='fr'] .text-\[9px\]:not([data-pdf-preview] *) {
   font-size: 0.6875rem;
   line-height: 1.35;
 }
 
-html[lang="fr"] .text-\[10px\]:not([data-pdf-preview] *) {
+html[lang='fr'] .text-\[10px\]:not([data-pdf-preview] *) {
   font-size: 0.75rem;
   line-height: 1.35;
 }
 
-html[lang="fr"] .text-\[11px\]:not([data-pdf-preview] *) {
+html[lang='fr'] .text-\[11px\]:not([data-pdf-preview] *) {
   font-size: 0.78125rem;
   line-height: 1.4;
 }
 
-html[lang="fr"] .text-\[12px\]:not([data-pdf-preview] *),
-html[lang="fr"] .text-xs:not([data-pdf-preview] *) {
+html[lang='fr'] .text-\[12px\]:not([data-pdf-preview] *),
+html[lang='fr'] .text-xs:not([data-pdf-preview] *) {
   font-size: 0.8125rem;
   line-height: 1.45;
 }
 
-html[lang="fr"] .text-\[13px\]:not([data-pdf-preview] *) {
+html[lang='fr'] .text-\[13px\]:not([data-pdf-preview] *) {
   font-size: 0.875rem;
   line-height: 1.45;
 }
 
-html[lang="fr"] .text-sm:not([data-pdf-preview] *) {
+html[lang='fr'] .text-sm:not([data-pdf-preview] *) {
   font-size: 0.9375rem;
   line-height: 1.45;
 }
 
-html[lang="fr"] .text-base:not([data-pdf-preview] *) {
+html[lang='fr'] .text-base:not([data-pdf-preview] *) {
   font-size: 1.0625rem;
   line-height: 1.5;
 }
 
-html[lang="fr"] .text-lg:not([data-pdf-preview] *) {
+html[lang='fr'] .text-lg:not([data-pdf-preview] *) {
   font-size: 1.1875rem;
   line-height: 1.4;
 }
 
-html[lang="fr"] .text-xl:not([data-pdf-preview] *) {
+html[lang='fr'] .text-xl:not([data-pdf-preview] *) {
   font-size: 1.3125rem;
   line-height: 1.35;
 }
 
-html[lang="fr"] .text-2xl:not([data-pdf-preview] *) {
+html[lang='fr'] .text-2xl:not([data-pdf-preview] *) {
   font-size: 1.5625rem;
   line-height: 1.3;
 }
 
-html[lang="fr"] .navio-bottom-nav-label {
+html[lang='fr'] .navio-bottom-nav-label {
   font-size: 0.71875rem;
   line-height: 1.15;
 }

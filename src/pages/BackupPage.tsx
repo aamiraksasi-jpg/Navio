@@ -10,9 +10,13 @@ import {
   Check,
   BellRing,
   Clock,
+  Palette,
+  ChevronLeft,
 } from 'lucide-react';
 import { useData } from '../context/DataContext';
 import { useLanguage } from '../context/LanguageContext';
+import { useTheme } from '../context/ThemeContext';
+import { THEME_PRESETS } from '../lib/theme';
 import { restoreBackup } from '../lib/repo';
 import { exportAndDownloadBackup } from '../lib/backupExport';
 import {
@@ -53,6 +57,7 @@ export function BackupPage({
   onOpenAreas,
   onOpenSearch,
   onOpenScan,
+  onOpenAppearance,
 }: {
   onOpenFaults?: () => void;
   onOpenVisits?: () => void;
@@ -60,9 +65,12 @@ export function BackupPage({
   onOpenAreas?: () => void;
   onOpenSearch?: () => void;
   onOpenScan?: () => void;
+  onOpenAppearance?: () => void;
 } = {}) {
   const { refresh, customers, faults, visits, neighborhoods, faultTypes, areas, pbos, scanSheets } = useData();
   const { lang, setLang, t, tr } = useLanguage();
+  const { savedSettings } = useTheme();
+  const activePreset = THEME_PRESETS[savedSettings.presetId];
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -244,7 +252,7 @@ export function BackupPage({
               <p className="text-[10px] text-gray-400 mt-0.5">AR</p>
             </div>
             {lang === 'ar' && (
-              <span className="w-5 h-5 rounded-full bg-cyan-400 text-navy-950 flex items-center justify-center shrink-0">
+              <span className="w-5 h-5 rounded-full bg-cyan-400 navio-on-accent flex items-center justify-center shrink-0">
                 <Check size={12} strokeWidth={3} />
               </span>
             )}
@@ -265,13 +273,50 @@ export function BackupPage({
               <p className="text-[10px] text-gray-400 mt-0.5">FR</p>
             </div>
             {lang === 'fr' && (
-              <span className="w-5 h-5 rounded-full bg-cyan-400 text-navy-950 flex items-center justify-center shrink-0">
+              <span className="w-5 h-5 rounded-full bg-cyan-400 navio-on-accent flex items-center justify-center shrink-0">
                 <Check size={12} strokeWidth={3} />
               </span>
             )}
           </button>
         </div>
       </div>
+
+      {/* Appearance & Themes entry card */}
+      {onOpenAppearance && (
+        <button
+          type="button"
+          onClick={onOpenAppearance}
+          className="w-full card p-4 mb-4 flex items-center gap-3.5 text-start hover:border-cyan-500/40 transition-colors active:scale-[0.99]"
+        >
+          <div className="w-10 h-10 rounded-xl bg-cyan-500/15 text-cyan-400 navio-theme-icon flex items-center justify-center shrink-0">
+            <Palette size={19} />
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-bold text-gray-100">
+              {tr('المظهر والتصميم', 'Apparence & Thèmes')}
+            </p>
+            <p className="text-[11px] text-gray-400 mt-0.5 truncate">
+              {tr(activePreset.nameAr, activePreset.nameFr)}
+              {savedSettings.customized ? ` · ${tr('مخصص', 'Personnalisé')}` : ''}
+            </p>
+          </div>
+          <div className="flex items-center gap-1 shrink-0" aria-hidden="true">
+            <span
+              className="w-3.5 h-3.5 rounded-full border border-navy-600"
+              style={{ backgroundColor: savedSettings.colors.background }}
+            />
+            <span
+              className="w-3.5 h-3.5 rounded-full border border-navy-600"
+              style={{ backgroundColor: savedSettings.colors.primary }}
+            />
+            <span
+              className="w-3.5 h-3.5 rounded-full border border-navy-600"
+              style={{ backgroundColor: savedSettings.colors.secondary }}
+            />
+          </div>
+          <ChevronLeft size={17} className="text-gray-500 shrink-0 ltr:rotate-180" />
+        </button>
+      )}
 
       <div className="card p-4 mb-4">
         <div className="flex items-center gap-3 mb-3">

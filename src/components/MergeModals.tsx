@@ -385,7 +385,7 @@ export function MergeEntitiesModal({
                   <div
                     className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
                       isSelected
-                        ? 'bg-cyan-500 border-cyan-400 text-navy-900'
+                        ? 'bg-cyan-500 border-cyan-400 navio-on-accent'
                         : 'border-navy-500 bg-navy-800 text-transparent'
                     }`}
                   >

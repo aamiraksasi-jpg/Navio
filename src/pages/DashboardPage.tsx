@@ -11,6 +11,7 @@ import {
   CalendarCheck,
   Plus,
   ScanLine,
+  Palette,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useData } from '../context/DataContext';
@@ -85,9 +86,11 @@ function MenuCard({
 export function DashboardPage({
   onNavigate,
   onCreateFault,
+  onOpenAppearance,
 }: {
   onNavigate: (page: PageId | 'visits' | 'scan', status?: FaultStatus | 'all' | 'open') => void;
   onCreateFault?: () => void;
+  onOpenAppearance?: () => void;
 }) {
   const { faults, visits, scanSheets, loading } = useData();
   const { tr } = useLanguage();
@@ -124,8 +127,8 @@ export function DashboardPage({
           </svg>
         </div>
         <div className="min-w-0">
-          <h1 className="text-xl font-extrabold text-white tracking-[0.12em]">NAVIO</h1>
-          <p className="text-[10px] font-semibold tracking-wider text-[#50D6D0]">FTTH FIELD ASSISTANT</p>
+          <h1 className="text-xl font-extrabold text-gray-100 tracking-[0.12em]">NAVIO</h1>
+          <p className="text-[10px] font-semibold tracking-wider text-cyan-400">FTTH FIELD ASSISTANT</p>
           <p className="text-[10px] text-gray-500">Your Field. Your Guide.</p>
         </div>
       </div>
@@ -229,6 +232,15 @@ export function DashboardPage({
               color="bg-rose-500/15 text-rose-400"
               onClick={() => onNavigate('backup')}
             />
+            {onOpenAppearance && (
+              <MenuCard
+                icon={Palette}
+                label={tr('المظهر والتصميم', 'Apparence & Thèmes')}
+                sub={tr('القوالب، الألوان، الخطوط وكثافة الواجهة', 'Thèmes, couleurs, polices et densité')}
+                color="bg-cyan-500/15 text-cyan-400"
+                onClick={onOpenAppearance}
+              />
+            )}
           </div>
         </>
       )}
