@@ -14,6 +14,11 @@ import {
   type BackupReminderState,
 } from './lib/backupReminder';
 import { exportAndDownloadBackup } from './lib/backupExport';
+import {
+  CALLER_ID_LAUNCH_EVENT,
+  consumeCallerIdLaunchAction,
+  isCallerIdAndroidNative,
+} from './lib/callerId';
 import { DashboardPage } from './pages/DashboardPage';
 import { FaultsPage, type FaultsFilter } from './pages/FaultsPage';
 import { AreasPage } from './pages/AreasPage';
@@ -199,6 +204,48 @@ function AppContent() {
     const timer = window.setTimeout(() => setQuickBackupToast(null), 4500);
     return () => window.clearTimeout(timer);
   }, [quickBackupToast]);
+
+  // Handle "فتح العطل" / "الصندوق على الخريطة" actions launched from the native caller ID overlay
+  useEffect(() => {
+    if (!isCallerIdAndroidNative()) return;
+    let cancelled = false;
+    const checkPending = async () => {
+      const pending = await consumeCallerIdLaunchAction();
+      if (cancelled || !pending) return;
+      if (pending.action === 'open_fault' && pending.faultId) {
+        setAreasTarget({ areaId: null, pboId: null, nonce: nextNonce() });
+        setFaultsFilter({
+          status: 'all',
+          dateScope: 'all',
+          openCreate: false,
+          openFaultId: pending.faultId,
+          nonce: nextNonce(),
+        });
+        setPage('faults');
+        window.scrollTo({ top: 0 });
+      } else if (pending.action === 'open_map' && pending.pboId) {
+        setReturnPage('faults');
+        setMapTarget({ pboId: pending.pboId, nonce: nextNonce() });
+        setPage('map');
+        window.scrollTo({ top: 0 });
+      }
+    };
+    void checkPending();
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        void checkPending();
+      }
+    };
+    window.addEventListener(CALLER_ID_LAUNCH_EVENT, checkPending);
+    window.addEventListener('focus', onResume);
+    document.addEventListener('visibilitychange', onResume);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(CALLER_ID_LAUNCH_EVENT, checkPending);
+      window.removeEventListener('focus', onResume);
+      document.removeEventListener('visibilitychange', onResume);
+    };
+  }, []);
 
   const handleQuickExportFromBanner = async () => {
     try {

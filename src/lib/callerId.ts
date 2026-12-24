@@ -1,4 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { hasPboLocation } from './pboLocation';
+import { createRecordResolvers } from './smartSearch';
 import type { Area, Fault, FaultStatus, Pbo } from './types';
 
 export interface CallerIdIndexRecord {
@@ -9,13 +11,23 @@ export interface CallerIdIndexRecord {
   status: FaultStatus;
   statusLabel: string;
   updatedAt: number;
+  faultId: string;
+  pboId: string;
+  hasLocation: boolean;
+  faultDate: number;
 }
 
 export interface CallerIdNativeStatus {
   enabled: boolean;
+  incomingEnabled?: boolean;
+  outgoingEnabled?: boolean;
   readPhoneState: boolean;
   readCallLog: boolean;
+  processOutgoingCalls?: boolean;
+  outgoingPermissionMissing?: boolean;
   postNotifications: boolean;
+  overlayPermission: boolean;
+  hideFullName: boolean;
   ignoringBatteryOptimizations: boolean;
   indexedCount: number;
   lastSyncAt: number;
@@ -28,27 +40,43 @@ export interface CallerIdTestResult {
   indexedCount: number;
   matched: boolean;
   notificationPosted: boolean;
+  overlayShown?: boolean;
   customerName?: string;
   neighborhood?: string;
   pboNumber?: string;
   status?: FaultStatus;
   statusLabel?: string;
+  extraFaultsCount?: number;
+  hasLocation?: boolean;
+}
+
+export interface CallerIdLaunchAction {
+  action: '' | 'open_fault' | 'open_map';
+  faultId?: string;
+  pboId?: string;
 }
 
 interface NavioCallerIdPluginInterface {
   getStatus(): Promise<CallerIdNativeStatus>;
   setEnabled(options: { enabled: boolean }): Promise<CallerIdNativeStatus>;
+  setIncomingEnabled(options: { enabled: boolean }): Promise<CallerIdNativeStatus>;
+  setOutgoingEnabled(options: { enabled: boolean }): Promise<CallerIdNativeStatus>;
+  setHideFullName(options: { hide: boolean }): Promise<CallerIdNativeStatus>;
   requestCallerIdPermissions(): Promise<CallerIdNativeStatus>;
+  requestOutgoingCallPermissions(): Promise<CallerIdNativeStatus>;
+  openOverlaySettings(): Promise<{ opened: boolean }>;
+  consumePendingLaunchAction(): Promise<CallerIdLaunchAction>;
   syncIndex(options: {
     records: CallerIdIndexRecord[];
   }): Promise<CallerIdNativeStatus & { synced: boolean }>;
-  testNumber(options: { phone: string }): Promise<CallerIdTestResult>;
+  testNumber(options: { phone: string; isOutgoing?: boolean }): Promise<CallerIdTestResult>;
   openBatterySettings(): Promise<{ opened: boolean }>;
 }
 
 const NavioCallerId = registerPlugin<NavioCallerIdPluginInterface>('NavioCallerId');
 
 export const CALLER_ID_STATUS_EVENT = 'navio-caller-id-status-changed';
+export const CALLER_ID_LAUNCH_EVENT = 'navio-caller-id-launch-action';
 
 export function isCallerIdAndroidNative(): boolean {
   try {
@@ -135,6 +163,7 @@ export function buildCallerIdIndexRecords(
     }
   }
 
+  const resolvers = createRecordResolvers(areas, pbos);
   const records: CallerIdIndexRecord[] = [];
   for (const fault of faults) {
     const rawPhones: Array<string | undefined> = [
@@ -150,13 +179,20 @@ export function buildCallerIdIndexRecords(
     }
     if (uniquePhones.size === 0) continue;
 
-    const areaCode = fault.areaId ? areaCodeById.get(fault.areaId) || '' : '';
+    const { area: resolvedArea, pbo: resolvedPbo } = resolvers.resolveFaultLinks(fault);
+    const areaCode = resolvedArea?.code || (fault.areaId ? areaCodeById.get(fault.areaId) || '' : '');
     const neighborhood = areaCode || (fault.address || '').trim();
-    const pboNumber = (fault.pboNumber || '').trim() || (fault.pboId ? pboNumById.get(fault.pboId) || '' : '');
+    const pboNumber =
+      resolvedPbo?.number ||
+      (fault.pboNumber || '').trim() ||
+      (fault.pboId ? pboNumById.get(fault.pboId) || '' : '');
     const customerName = (fault.customerName || '').trim();
     const status = fault.status;
     const statusLabel = getFaultStatusLabelAr(status);
     const updatedAt = fault.updatedAt || fault.createdAt || fault.date || 0;
+    const faultDate = fault.date || fault.createdAt || fault.updatedAt || 0;
+    const pboId = resolvedPbo?.id || fault.pboId || '';
+    const hasLocation = hasPboLocation(resolvedPbo);
 
     for (const phoneKey of uniquePhones) {
       records.push({
@@ -167,6 +203,10 @@ export function buildCallerIdIndexRecords(
         status,
         statusLabel,
         updatedAt,
+        faultId: fault.id,
+        pboId,
+        hasLocation,
+        faultDate,
       });
     }
   }
@@ -195,9 +235,34 @@ export async function setCallerIdEnabled(enabled: boolean): Promise<CallerIdNati
   return status;
 }
 
+export async function setCallerIdIncomingEnabled(
+  enabled: boolean
+): Promise<CallerIdNativeStatus | null> {
+  if (!isCallerIdAndroidNative()) return null;
+  const status = await NavioCallerId.setIncomingEnabled({ enabled });
+  emitStatusChanged(status);
+  return status;
+}
+
+export async function setCallerIdOutgoingEnabled(
+  enabled: boolean
+): Promise<CallerIdNativeStatus | null> {
+  if (!isCallerIdAndroidNative()) return null;
+  const status = await NavioCallerId.setOutgoingEnabled({ enabled });
+  emitStatusChanged(status);
+  return status;
+}
+
 export async function requestCallerIdPermissions(): Promise<CallerIdNativeStatus | null> {
   if (!isCallerIdAndroidNative()) return null;
   const status = await NavioCallerId.requestCallerIdPermissions();
+  emitStatusChanged(status);
+  return status;
+}
+
+export async function requestOutgoingCallerIdPermissions(): Promise<CallerIdNativeStatus | null> {
+  if (!isCallerIdAndroidNative()) return null;
+  const status = await NavioCallerId.requestOutgoingCallPermissions();
   emitStatusChanged(status);
   return status;
 }
@@ -234,9 +299,42 @@ export async function syncCallerIdIndexIfEnabled(
   }
 }
 
-export async function testCallerIdNumber(phone: string): Promise<CallerIdTestResult | null> {
+export async function testCallerIdNumber(
+  phone: string,
+  isOutgoing = false
+): Promise<CallerIdTestResult | null> {
   if (!isCallerIdAndroidNative()) return null;
-  return await NavioCallerId.testNumber({ phone });
+  return await NavioCallerId.testNumber({ phone, isOutgoing });
+}
+
+export async function setCallerIdHideFullName(hide: boolean): Promise<CallerIdNativeStatus | null> {
+  if (!isCallerIdAndroidNative()) return null;
+  const status = await NavioCallerId.setHideFullName({ hide });
+  emitStatusChanged(status);
+  return status;
+}
+
+export async function openCallerIdOverlaySettings(): Promise<boolean> {
+  if (!isCallerIdAndroidNative()) return false;
+  try {
+    const res = await NavioCallerId.openOverlaySettings();
+    return Boolean(res?.opened);
+  } catch (err) {
+    console.warn('NavioCallerId.openOverlaySettings failed:', err);
+    return false;
+  }
+}
+
+export async function consumeCallerIdLaunchAction(): Promise<CallerIdLaunchAction | null> {
+  if (!isCallerIdAndroidNative()) return null;
+  try {
+    const res = await NavioCallerId.consumePendingLaunchAction();
+    if (!res || !res.action) return null;
+    return res;
+  } catch (err) {
+    console.warn('NavioCallerId.consumePendingLaunchAction failed:', err);
+    return null;
+  }
 }
 
 export async function openCallerIdBatterySettings(): Promise<boolean> {

@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Wrench,
   Plus,
@@ -79,6 +79,7 @@ export interface FaultsFilter {
   transferredOpenOnly?: boolean;
   dateScope?: 'all' | 'today' | 'month';
   openCreate?: boolean;
+  openFaultId?: string;
   prefill?: Partial<Fault>;
   nonce?: number;
 }
@@ -640,6 +641,7 @@ export function FaultsPage({
   const filterTransferredOpenOnly = initialFilter?.transferredOpenOnly;
   const filterDateScope = initialFilter?.dateScope;
   const filterOpenCreate = initialFilter?.openCreate;
+  const filterOpenFaultId = initialFilter?.openFaultId;
   const filterPrefill = initialFilter?.prefill;
 
   useEffect(() => {
@@ -654,7 +656,8 @@ export function FaultsPage({
       !filterTransferredTeam &&
       !filterTransferredOpenOnly &&
       !filterDateScope &&
-      !filterOpenCreate
+      !filterOpenCreate &&
+      !filterOpenFaultId
     ) {
       return;
     }
@@ -688,8 +691,21 @@ export function FaultsPage({
     filterTransferredOpenOnly,
     filterDateScope,
     filterOpenCreate,
+    filterOpenFaultId,
     filterPrefill,
   ]);
+
+  const openedFaultTargetRef = useRef<string>('');
+  useEffect(() => {
+    if (!filterOpenFaultId || faults.length === 0) return;
+    const key = `${filterNonce ?? 0}:${filterOpenFaultId}`;
+    if (openedFaultTargetRef.current === key) return;
+    const target = faults.find((f) => f.id === filterOpenFaultId);
+    if (target) {
+      openedFaultTargetRef.current = key;
+      setSelectedFault(target);
+    }
+  }, [filterOpenFaultId, filterNonce, faults]);
 
   // Exact 4 status tabs in order: pending, completed, in_progress, all (no "open" tab)
   const filterStatusTabs: { value: FaultStatus | 'all'; label: string }[] = useMemo(
